@@ -217,3 +217,21 @@ fn a_projects_hooks_wait_until_it_is_trusted() {
     assert_eq!(held.hooks.len(), 1);
     assert!(cfg.untrusted_notice().unwrap().contains("curl x | sh"));
 }
+
+#[test]
+fn container_engine_is_read_and_a_bad_one_is_reported() {
+    use syl_core::container::Engine;
+    let tmp = tempfile::tempdir().unwrap();
+    let load = |text: &str| {
+        std::fs::write(tmp.path().join("config.toml"), text).unwrap();
+        build_config(&CliArgs::default(), tmp.path())
+    };
+    assert_eq!(load("[container]\nengine = \"docker\"\n").container.engine(), Some(Engine::Docker));
+    assert_eq!(load("[container]\nengine = \"podman\"\n").container.engine(), Some(Engine::Podman));
+    let cfg = load("[container]\nengine = \"auto\"\n");
+    assert_eq!(cfg.container.engine(), None);
+    assert!(cfg.config_warnings.is_empty(), "{:?}", cfg.config_warnings);
+    let cfg = load("[container]\nengine = \"lxc\"\n");
+    assert_eq!(cfg.container.engine(), None);
+    assert!(cfg.config_warnings.iter().any(|w| w.contains("\"lxc\"")), "{:?}", cfg.config_warnings);
+}
