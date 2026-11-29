@@ -123,12 +123,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // 7. Container lifecycle
-    let defaults = syl_container::ContainerOptions::default();
-    let container = Arc::new(syl_container::for_project(&project_dir).with_options(syl_container::ContainerOptions {
-        network: config.container.network.clone(),
-        memory: config.container.memory.clone().unwrap_or(defaults.memory),
-        cpus: config.container.cpus.clone(),
-    }));
+    let container = Arc::new(syl_rs::headless::container_for(&project_dir, &config));
     if cli.fresh {
         container.remove(false);
     }

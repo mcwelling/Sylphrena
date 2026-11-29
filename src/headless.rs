@@ -16,11 +16,15 @@ use syl_core::shared::SharedState;
 /// The container a project's config asks for.
 pub fn container_for(project_dir: &Path, config: &AppConfig) -> Container {
     let defaults = ContainerOptions::default();
-    syl_container::for_project(project_dir).with_options(ContainerOptions {
+    let c = syl_container::for_project(project_dir).with_options(ContainerOptions {
         network: config.container.network.clone(),
         memory: config.container.memory.clone().unwrap_or(defaults.memory),
         cpus: config.container.cpus.clone(),
-    })
+    });
+    match config.container.engine() {
+        Some(e) => c.with_engine(e),
+        None => c,
+    }
 }
 
 fn http_client(config: &AppConfig) -> anyhow::Result<reqwest::Client> {

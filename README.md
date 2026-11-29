@@ -84,6 +84,7 @@ model = "claude-haiku-4-5"
 memory = "4g"
 cpus = "2"
 # network = "none"
+# engine = "docker"   # podman, docker or auto (default: whichever is running)
 
 # MCP servers (optional; tools appear as <name>__<tool>). Stdio servers run in
 # the container. `host = true` and remote `url` servers are only honoured in

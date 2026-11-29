@@ -177,11 +177,22 @@ fn default_reviewer_timeout() -> u64 {
 pub struct ContainerConfig {
     /// `"none"` runs the container without a network.
     pub network: Option<String>,
-    /// Memory limit, as podman takes it (`"4g"`), or `"auto"` (the default):
-    /// three quarters of podman's memory (its VM's, on macOS).
+    /// Memory limit (`"4g"`), or `"auto"` (the default): three quarters of
+    /// the engine's memory (its VM's, on macOS).
     pub memory: Option<String>,
     /// CPU limit (`"2"`, `"1.5"`). Default: no limit.
     pub cpus: Option<String>,
+    /// `"podman"`, `"docker"` or `"auto"` (the default): the first of
+    /// Podman and Docker that is running.
+    pub engine: Option<String>,
+}
+
+impl ContainerConfig {
+    /// The engine asked for; `None` for auto (or a value that isn't one,
+    /// which is warned about).
+    pub fn engine(&self) -> Option<syl_container::Engine> {
+        self.engine.as_deref().and_then(syl_container::Engine::parse)
+    }
 }
 
 impl Default for AppConfig {
@@ -641,6 +652,13 @@ pub fn build_config(cli: &CliArgs, syl_dir: &Path) -> AppConfig {
         }];
     }
     cfg.reviewer = file.reviewer;
+    if let Some(e) = file.container.engine.as_deref() {
+        if file.container.engine().is_none() && !e.trim().eq_ignore_ascii_case("auto") {
+            cfg.config_warnings.push(format!(
+                "[container] engine = {e:?} isn't podman, docker or auto; using auto"
+            ));
+        }
+    }
     cfg.container = file.container;
 
     // API key from environment
