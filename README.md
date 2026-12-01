@@ -43,7 +43,7 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 syl
 ```
 
-On first run Syl pulls an Ubuntu base image, installs dev tools, and bakes a cached image (`syl-agent-ready:latest`) so subsequent startups are fast. Available Claude models are fetched from the API on every startup — the picker is always current.
+On first run Syl builds its image: Urithiru's Debian base (trixie-slim, with packages from a pinned archive snapshot) plus Syl's tools. The image is tagged `syl-agent-ready:<hash>`, a hash of what went into it, so later starts reuse it and a change to the tool list builds a new one. Available Claude models are fetched from the API on every startup — the picker is always current.
 
 ## CLI Options
 
