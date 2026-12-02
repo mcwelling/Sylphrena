@@ -75,7 +75,7 @@ async fn main() -> anyhow::Result<()> {
     // container with the network and your SSH keys: ask before the first.
     if let Some(ext) = &config.untrusted {
         use std::io::Write;
-        println!("[Syl] This project's .syl/config.toml wants to run these in the container (with network access and your SSH keys):");
+        println!("[Syl] This project wants to run these in the container (with network access and your SSH keys):");
         for line in ext.describe() {
             println!("  {}", sanitize(&line));
         }
