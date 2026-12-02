@@ -670,11 +670,11 @@ fn percent_decode(s: &str) -> String {
 /// ACP's tool kind for a Syl tool.
 fn tool_kind(name: &str) -> &'static str {
     match name {
-        "read_file" | "show_image" | "memory_read" => "read",
+        "read_file" | "show_image" | "memory_read" | "env_show" => "read",
         "edit_file" | "write_file" | "memory_write" | "workflow_write" => "edit",
         "workflow_delete" => "delete",
         "grep" | "glob" | "ls" => "search",
-        "run_bash" => "execute",
+        "run_bash" | "env_add" => "execute",
         "dispatch_agent" | "fetch" => "fetch",
         "task" => "think",
         _ => "other",
@@ -692,6 +692,7 @@ fn tool_title(name: &str, input: &Value) -> String {
         "fetch" => arg("url"),
         "task" => format!("{} — {}", arg("agent"), arg("description")),
         "memory_read" | "memory_write" => arg("key"),
+        "env_add" => arg("name"),
         _ => String::new(),
     };
     let detail = crate::session::one_line(&detail, 120);

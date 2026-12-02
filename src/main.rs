@@ -1124,6 +1124,21 @@ impl Repl<'_> {
                             self.print(&format!("[show_image: could not render {path}]\r\n"));
                         }
                     }
+                    // env_add's change to the spec is for the user to decide on,
+                    // so it goes into the conversation, not only to the model.
+                    if name == "env_add" && !is_error {
+                        if let Some(diff) = proposed_diff(&output) {
+                            self.print("\x1b[1mProposed change\x1b[0m \x1b[2m(installed for now; not applied to your files)\x1b[0m\r\n");
+                            for line in sanitize(diff).lines() {
+                                let color = match line.chars().next() {
+                                    Some('+') if !line.starts_with("+++") => "\x1b[32m",
+                                    Some('-') if !line.starts_with("---") => "\x1b[31m",
+                                    _ => "\x1b[2m",
+                                };
+                                self.print(&format!("    {color}{line}\x1b[0m\r\n"));
+                            }
+                        }
+                    }
                     // Tool calls go on the one-line ticker, not into the
                     // conversation; /tools shows them in full.
                     if active.is_empty() {
@@ -1523,6 +1538,13 @@ fn handle_resize(new_cols: u16, new_rows: u16, tui: &TuiState, turn_active: bool
     Ok(())
 }
 
+/// The diff in an `env_add` result: the text of its ```diff block.
+fn proposed_diff(output: &str) -> Option<&str> {
+    let start = output.find("```diff\n")? + "```diff\n".len();
+    let len = output[start..].find("```")?;
+    Some(&output[start..start + len])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1550,5 +1572,12 @@ mod tests {
         let line = "\x1b[32m✓\x1b[0m abcdefghij";
         let clipped = clip_visible(line, 6);
         assert_eq!(clipped, "\x1b[32m✓\x1b[0m abc\x1b[0m");
+    }
+
+    #[test]
+    fn finds_the_proposed_diff_in_an_env_add_result() {
+        let out = "Installed tool jq 1.7.1 in the container.\n\n```diff\n--- a/mise.toml\n+++ b/mise.toml\n+jq = \"1.7.1\"\n```";
+        assert_eq!(proposed_diff(out), Some("--- a/mise.toml\n+++ b/mise.toml\n+jq = \"1.7.1\"\n"));
+        assert_eq!(proposed_diff("no diff here"), None);
     }
 }

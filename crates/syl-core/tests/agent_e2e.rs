@@ -1799,3 +1799,44 @@ async fn in_plan_mode_what_a_hook_on_task_writes_is_put_back() {
     assert_eq!(result_of(&events, "t1").0, "looked");
     assert!(!h.project().join("pre.txt").exists(), "the hook's file was put back");
 }
+
+/// env_add reaches Urithiru and its result (what was installed, and the
+/// change to propose) comes back to the model; the project isn't edited.
+#[tokio::test]
+async fn env_add_installs_through_urithiru_and_proposes_the_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = model_server(vec![
+        ok(tool_calls_stream(&[("e1", "env_add", json!({"name": "jq"}))])),
+        ok(text_stream("added")),
+    ])
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    // A stand-in mise for the fake engine's container: jq is an aqua tool
+    // and installs as 1.7.1.
+    std::fs::create_dir_all(tmp.path().join("bin")).unwrap();
+    let mise = tmp.path().join("bin/mise");
+    std::fs::write(
+        &mise,
+        "#!/bin/sh\ncase \"$1 $2\" in\n  'tool jq') echo aqua:jqlang/jq ;;\n  'latest --installed') echo 1.7.1 ;;\n  'ls --current') echo '{}' ;;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&mise, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(tmp.path().join("project")).unwrap();
+    std::fs::write(tmp.path().join("project/mise.toml"), "[tools]\nnode = \"20\"\n").unwrap();
+
+    let mut h = start_with(test_config(&server), tmp, SessionStart::New).await;
+    h.send(AgentCommand::Prompt("I need jq".into()));
+    let events = until_turn_ended(&mut h).await;
+    let (out, is_error) = result_of(&events, "e1");
+    assert!(!is_error, "{out}");
+    assert!(out.starts_with("Installed tool jq 1.7.1 in the container"), "{out}");
+    assert!(out.contains("proposed change to mise.toml") && out.contains("Don't apply it yourself"), "{out}");
+    assert!(out.contains(" node = \"20\"\n+jq = \"1.7.1\"\n"), "{out}");
+    // A proposal only: the project's file is unchanged.
+    assert_eq!(std::fs::read_to_string(h.tmp.path().join("project/mise.toml")).unwrap(), "[tools]\nnode = \"20\"\n");
+    // Offered to the model, with the instruction to show the diff.
+    let first = &request_bodies(&server).await[0];
+    let add = first["tools"].as_array().unwrap().iter().find(|t| t["name"] == "env_add").expect("env_add offered");
+    assert!(add["description"].as_str().unwrap().contains("show it to the user"));
+    assert!(tool_names(first).contains(&"env_show".to_string()));
+}

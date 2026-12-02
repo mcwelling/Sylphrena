@@ -1,5 +1,6 @@
 pub mod bash;
 pub mod dispatch;
+pub mod env;
 pub mod fs;
 pub mod image;
 pub mod memory;
@@ -45,7 +46,7 @@ pub fn skill_tool() -> serde_json::Value {
 /// Tools that only read: a run of these in one turn is executed
 /// concurrently. Everything else runs one at a time, in order.
 pub fn is_read_only(name: &str) -> bool {
-    matches!(name, "read_file" | "grep" | "glob" | "ls" | "memory_read")
+    matches!(name, "read_file" | "grep" | "glob" | "ls" | "memory_read" | "env_show")
 }
 
 /// Run one tool call. Returns `(output, is_error)`.
@@ -79,6 +80,8 @@ pub async fn execute(
         // They start subagents, which needs the agent loop (agent.rs).
         "task" | "dispatch_agent" => (format!("[Tool error: {name} can only run in the agent loop]"), true),
         "show_image" => image::show_image(input, ctx.container),
+        "env_show" => env::env_show(ctx.container).await,
+        "env_add" => env::env_add(input, ctx.container, &cancel).await,
         "skill" => crate::commands::load_skill(ctx.project_dir, &str_field("name")),
         other => match ctx.mcp.filter(|m| m.has(other)) {
             Some(mcp) => {
