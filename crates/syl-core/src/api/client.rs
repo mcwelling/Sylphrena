@@ -799,6 +799,18 @@ pub fn syl_tools() -> serde_json::Value {
             "input_schema": {"type": "object", "properties": {}}
         },
         {
+            "name": "env_check",
+            "description": "Run a build or test command in the container and say whether a failure is the environment's (a missing command, header, library or runtime, no network, out of memory) or the code's. Use it when a build fails and you aren't sure the code is to blame. Environment findings suggest an env_add; follow a high-confidence one with env_add (which shows the user its diff), and treat a guess as a lead to check. Nothing is installed by env_check itself.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "The command, as for run_bash (for example `cargo build` or `make test`)."},
+                    "timeout_secs": {"type": "integer", "description": "Give up after this many seconds (default: the run_bash timeout)."}
+                },
+                "required": ["command"]
+            }
+        },
+        {
             "name": "env_add",
             "description": "Install a missing tool or Debian package into the container, right now: for example protoc, jq, terraform, or libpq-dev. Use this instead of installing it yourself with apt, curl or a script when a command fails for want of a tool or library. A tool from mise's registry arrives in seconds; anything else is installed with apt. It returns a diff to mise.toml or urithiru.toml that would make it permanent: show it to the user and let them decide whether to apply it; don't apply it yourself unless they ask.",
             "input_schema": {

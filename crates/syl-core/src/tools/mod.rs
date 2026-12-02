@@ -82,6 +82,7 @@ pub async fn execute(
         "show_image" => image::show_image(input, ctx.container),
         "env_show" => env::env_show(ctx.container).await,
         "env_add" => env::env_add(input, ctx.container, &cancel).await,
+        "env_check" => env::env_check(input, ctx.config, ctx.container, &cancel).await,
         "skill" => crate::commands::load_skill(ctx.project_dir, &str_field("name")),
         other => match ctx.mcp.filter(|m| m.has(other)) {
             Some(mcp) => {

@@ -872,7 +872,7 @@ pub fn receipts(entries: &[Entry]) -> Vec<Receipt> {
                                         r.files.push(p);
                                     }
                                 }
-                                "run_bash" => r.commands.push(arg("command")),
+                                "run_bash" | "env_check" => r.commands.push(arg("command")),
                                 "dispatch_agent" => r.urls.push(arg("source")),
                                 _ => {}
                             }

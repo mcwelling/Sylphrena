@@ -1152,7 +1152,7 @@ fn project_lock(dir: &std::path::Path) -> Arc<tokio::sync::RwLock<()>> {
 
 /// Tools that can change files in the workspace: a turn is checkpointed
 /// before the first of these runs.
-const CHANGES_FILES: &[&str] = &["run_bash", "edit_file", "write_file"];
+const CHANGES_FILES: &[&str] = &["run_bash", "env_check", "edit_file", "write_file"];
 
 fn mode_note(mode: Mode) -> &'static str {
     match mode {
@@ -1576,7 +1576,10 @@ async fn execute_call(
     let lock = project_lock(&agent.paths.project_dir);
     let is_mcp = tool_ctx.mcp.is_some_and(|m| m.has(name));
     let hooked = has_tool_hooks(agent, name);
-    if !(mode == Mode::Plan && (name == "run_bash" || is_mcp || hooked)) {
+    // env_check runs a command: in plan mode it's snapshotted and put back
+    // like run_bash.
+    let runs_command = name == "run_bash" || name == "env_check";
+    if !(mode == Mode::Plan && (runs_command || is_mcp || hooked)) {
         // Calls that may change files wait while a plan-mode command (in
         // another session on this project) is between its snapshot and its
         // put-back.

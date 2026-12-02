@@ -140,10 +140,10 @@ impl Policy {
     }
 
     fn action_for(&self, tool: &str, subject: &str) -> (Action, Option<Rule>) {
-        let rule = self.rules.iter().rev().find(|r| glob_match(&r.tool, tool) && glob_match(&r.pattern, subject));
+        let rule = self.rules.iter().rev().find(|r| rule_covers(&r.tool, tool) && glob_match(&r.pattern, subject));
         let action = rule.map_or(Action::Allow, |r| r.action);
         if action == Action::Ask
-            && self.approvals.iter().any(|a| a.action == Action::Allow && a.tool == tool && a.pattern == subject)
+            && self.approvals.iter().any(|a| a.action == Action::Allow && approval_covers(&a.tool, tool) && a.pattern == subject)
         {
             return (Action::Allow, rule.cloned());
         }
@@ -203,11 +203,26 @@ pub fn normalize_path(path: &str) -> String {
     }
 }
 
+/// Whether a rule for `rule_tool` applies to a call of `tool`. `env_check`
+/// runs a command, so `run_bash`'s rules (plan mode's denied git commands
+/// among them) apply to it as well as its own: a command refused to
+/// `run_bash` can't run as an `env_check`.
+fn rule_covers(rule_tool: &str, tool: &str) -> bool {
+    glob_match(rule_tool, tool) || (tool == "env_check" && glob_match(rule_tool, "run_bash"))
+}
+
+/// Whether a saved "always" answer for `approved` covers a call of `tool`:
+/// its own tool's, and for `env_check` also `run_bash`'s.
+fn approval_covers(approved: &str, tool: &str) -> bool {
+    approved == tool || (tool == "env_check" && approved == "run_bash")
+}
+
 /// What rules match against for a call.
 pub fn subjects(tool: &str, input: &serde_json::Value) -> Vec<String> {
     let s = |k: &str| input[k].as_str().unwrap_or("").to_string();
     match tool {
-        "run_bash" => {
+        // env_check runs a command too: the same subjects, the same rules.
+        "run_bash" | "env_check" => {
             let mut parts = Vec::new();
             for part in split_commands(&s("command")) {
                 for variant in command_variants(&part) {
@@ -715,5 +730,29 @@ mod tests {
         let ask = Policy::new(vec![Rule { tool: "env_add".into(), pattern: "terraform".into(), action: Action::Ask }]);
         assert_eq!(ask.decide("env_add", &serde_json::json!({"name": "terraform"})).action, Action::Ask);
         assert_eq!(ask.decide("env_add", &add).action, Action::Allow);
+    }
+
+    #[test]
+    fn env_check_is_held_to_run_bashs_rules() {
+        let p = Policy::new(vec![
+            rule("run_bash", "git push*", Action::Deny),
+            rule("run_bash", "make deploy*", Action::Ask),
+        ]);
+        let check = |cmd: &str| p.decide("env_check", &json!({"command": cmd})).action;
+        assert_eq!(check("cargo build"), Action::Allow);
+        assert_eq!(check("cargo test && git push origin main"), Action::Deny, "split like run_bash");
+        assert_eq!(check("make deploy"), Action::Ask);
+        // Its own rules apply too.
+        let own = Policy::new(vec![rule("env_check", "*", Action::Ask)]);
+        assert_eq!(own.decide("env_check", &json!({"command": "ls"})).action, Action::Ask);
+        assert_eq!(own.decide("run_bash", &json!({"command": "ls"})).action, Action::Allow, "not the other way round");
+        // Plan mode's refused git commands are refused to it.
+        let plan = Policy::default().with_mode(Mode::Plan);
+        assert_eq!(plan.decide("env_check", &json!({"command": "git commit -m x"})).action, Action::Deny);
+        assert_eq!(plan.decide("env_check", &json!({"command": "cargo build"})).action, Action::Allow);
+        // An "always" for run_bash covers env_check.
+        let asked = Policy::new(vec![rule("run_bash", "make deploy", Action::Ask)])
+            .with_approvals(vec![rule("run_bash", "make deploy", Action::Allow)]);
+        assert_eq!(asked.decide("env_check", &json!({"command": "make deploy"})).action, Action::Allow);
     }
 }

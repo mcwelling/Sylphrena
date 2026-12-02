@@ -674,7 +674,7 @@ fn tool_kind(name: &str) -> &'static str {
         "edit_file" | "write_file" | "memory_write" | "workflow_write" => "edit",
         "workflow_delete" => "delete",
         "grep" | "glob" | "ls" => "search",
-        "run_bash" | "env_add" => "execute",
+        "run_bash" | "env_add" | "env_check" => "execute",
         "dispatch_agent" | "fetch" => "fetch",
         "task" => "think",
         _ => "other",
@@ -685,7 +685,7 @@ fn tool_kind(name: &str) -> &'static str {
 fn tool_title(name: &str, input: &Value) -> String {
     let arg = |k: &str| input[k].as_str().unwrap_or("").to_string();
     let detail = match name {
-        "run_bash" => arg("command"),
+        "run_bash" | "env_check" => arg("command"),
         "read_file" | "edit_file" | "write_file" | "show_image" | "ls" => arg("path"),
         "grep" | "glob" => arg("pattern"),
         "dispatch_agent" => arg("source"),
