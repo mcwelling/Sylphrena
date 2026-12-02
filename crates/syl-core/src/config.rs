@@ -189,6 +189,10 @@ pub struct ContainerConfig {
     /// as. auto runs as you on rootful Docker on Linux, so files the agent
     /// writes stay yours, and as root elsewhere.
     pub user: Option<String>,
+    /// Debian packages the project needs (`["libpq-dev",
+    /// "protobuf-compiler"]`), installed as one image layer. Names only, no
+    /// shell; they come from the base's pinned Debian snapshot.
+    pub packages: Option<Vec<String>>,
 }
 
 impl ContainerConfig {
@@ -671,6 +675,11 @@ pub fn build_config(cli: &CliArgs, syl_dir: &Path) -> AppConfig {
     if let Some(u) = file.container.user.as_deref() {
         if syl_container::RunAs::parse(u).is_none() {
             cfg.config_warnings.push(format!("[container] user = {u:?} isn't auto, root or host; using auto"));
+        }
+    }
+    if let Some(pkgs) = file.container.packages.as_deref() {
+        if let Err(e) = syl_container::check_packages(pkgs) {
+            cfg.config_warnings.push(format!("[container] packages: {e}; the container won't start until they're fixed"));
         }
     }
     cfg.container = file.container;

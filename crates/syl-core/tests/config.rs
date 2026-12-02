@@ -250,3 +250,17 @@ fn container_user_is_read_and_a_bad_one_is_reported() {
     assert_eq!(cfg.container.run_as(), RunAs::Auto);
     assert!(cfg.config_warnings.iter().any(|w| w.contains("\"admin\"")), "{:?}", cfg.config_warnings);
 }
+
+#[test]
+fn container_packages_are_read_and_bad_names_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let load = |text: &str| {
+        std::fs::write(tmp.path().join("config.toml"), text).unwrap();
+        build_config(&CliArgs::default(), tmp.path())
+    };
+    let cfg = load("[container]\npackages = [\"libpq-dev\", \"protobuf-compiler\"]\n");
+    assert_eq!(cfg.container.packages.as_deref(), Some(&["libpq-dev".to_string(), "protobuf-compiler".to_string()][..]));
+    assert!(cfg.config_warnings.is_empty(), "{:?}", cfg.config_warnings);
+    let cfg = load("[container]\npackages = [\"-oAPT::x=1\"]\n");
+    assert!(cfg.config_warnings.iter().any(|w| w.contains("not Debian package names")), "{:?}", cfg.config_warnings);
+}

@@ -23,8 +23,16 @@ pub fn name_for(project_dir: &Path) -> String {
 
 /// The container for `project_dir`, with Syl's profile.
 pub fn for_project(project_dir: &Path) -> Container {
+    for_project_with_packages(project_dir, &[])
+}
+
+/// The container for `project_dir`, with Syl's profile plus the Debian
+/// packages the project's config asks for (one image layer on top).
+pub fn for_project_with_packages(project_dir: &Path, packages: &[String]) -> Container {
     let dir = project_dir.canonicalize().unwrap_or_else(|_| project_dir.to_path_buf());
-    Container::new(&dir, profile(&dir))
+    let mut p = profile(&dir);
+    p.packages = packages.to_vec();
+    Container::new(&dir, p)
 }
 
 /// Syl's profile for a (canonical) project directory.
