@@ -6,3 +6,6 @@ edition.workspace = true
 
 [dependencies]
 urithiru.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
