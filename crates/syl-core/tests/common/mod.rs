@@ -31,6 +31,10 @@ case "$1" in
       esac
     done
     shift
+    # Commands start with Urithiru's check for a cancelled exec
+    # (`/bin/sh -c <check> urithiru-exec`); with no tag here it has nothing
+    # to check, so drop it.
+    if [ "$1" = /bin/sh ] && [ "$4" = urithiru-exec ]; then shift 4; fi
     # The real container bounds commands with `timeout -s KILL N`; macOS
     # has no timeout(1), so drop it here.
     if [ "$1" = timeout ]; then shift 4; fi
