@@ -23,15 +23,28 @@ pub fn name_for(project_dir: &Path) -> String {
 
 /// The container for `project_dir`, with Syl's profile.
 pub fn for_project(project_dir: &Path) -> Container {
-    for_project_with_packages(project_dir, &[])
+    for_project_with(project_dir, &ProjectSettings::default())
 }
 
-/// The container for `project_dir`, with Syl's profile plus the Debian
-/// packages the project's config asks for (one image layer on top).
-pub fn for_project_with_packages(project_dir: &Path, packages: &[String]) -> Container {
+/// What a project's own config adds to Syl's profile.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectSettings {
+    /// Debian packages, installed as one image layer on top.
+    pub packages: Vec<String>,
+    /// The project's devcontainer.json.
+    pub devcontainer: Option<devcontainer::Devcontainer>,
+    /// Whether its scripts are trusted.
+    pub devcontainer_trusted: bool,
+}
+
+/// The container for `project_dir`, with Syl's profile plus what the
+/// project's config adds.
+pub fn for_project_with(project_dir: &Path, settings: &ProjectSettings) -> Container {
     let dir = project_dir.canonicalize().unwrap_or_else(|_| project_dir.to_path_buf());
     let mut p = profile(&dir);
-    p.packages = packages.to_vec();
+    p.packages = settings.packages.clone();
+    p.devcontainer = settings.devcontainer.clone();
+    p.devcontainer_trusted = settings.devcontainer_trusted;
     Container::new(&dir, p)
 }
 

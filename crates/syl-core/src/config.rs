@@ -116,6 +116,11 @@ pub struct AppConfig {
     /// The project's hooks and MCP servers when they aren't trusted yet:
     /// not in `hooks` or `mcp` until [`AppConfig::trust_project`].
     pub untrusted: Option<crate::trust::ProjectExtensions>,
+    /// The project's devcontainer.json, if it has one Urithiru can use.
+    pub devcontainer: Option<syl_container::devcontainer::Devcontainer>,
+    /// Whether its scripts are trusted (see [`AppConfig::trust_project`]).
+    /// Until they are, Urithiru uses its own base.
+    pub devcontainer_trusted: bool,
     /// Tool definitions sent with the built-in ones: MCP tools and the
     /// `skill` tool, fixed for the conversation.
     pub extra_tools: std::sync::Arc<Vec<serde_json::Value>>,
@@ -236,6 +241,8 @@ impl Default for AppConfig {
             hooks: Vec::new(),
             mcp: Vec::new(),
             untrusted: None,
+            devcontainer: None,
+            devcontainer_trusted: false,
             extra_tools: Default::default(),
             subagent: None,
             tool_choice_none: false,
@@ -521,6 +528,9 @@ impl AppConfig {
             let saved = crate::trust::trust(&ext);
             self.hooks = ext.hooks.clone();
             self.mcp.extend(ext.mcp.clone());
+            if ext.devcontainer.is_some() {
+                self.devcontainer_trusted = true;
+            }
             saved?;
         }
         Ok(())
@@ -530,7 +540,7 @@ impl AppConfig {
     pub fn untrusted_notice(&self) -> Option<String> {
         let ext = self.untrusted.as_ref()?;
         Some(format!(
-            "This project's .syl/config.toml has hooks or MCP servers that aren't trusted yet, so they don't run:\n  {}\nRun `syl` in this project and answer yes to trust them.",
+            "This project has hooks, MCP servers or devcontainer.json scripts that aren't trusted yet, so they don't run:\n  {}\nRun `syl` in this project and answer yes to trust them.",
             ext.describe().join("\n  ")
         ))
     }
@@ -648,10 +658,23 @@ pub fn build_config(cli: &CliArgs, syl_dir: &Path) -> AppConfig {
     // In the home directory the file is the user's own; elsewhere the
     // project's hooks and servers wait to be trusted.
     let project_dir = syl_dir.parent().unwrap_or(syl_dir);
-    let ext = crate::trust::ProjectExtensions::new(project_dir, file.hook, kept_mcp);
+    let mut ext = crate::trust::ProjectExtensions::new(project_dir, file.hook, kept_mcp);
+    if !is_home {
+        match syl_container::devcontainer::load(project_dir) {
+            Ok(Some(dc)) => {
+                if dc.needs_trust() {
+                    ext = ext.with_devcontainer(dc.clone());
+                }
+                cfg.devcontainer = Some(dc);
+            }
+            Ok(None) => {}
+            Err(e) => cfg.config_warnings.push(format!("{e}; using Syl's own image")),
+        }
+    }
     if is_home || ext.is_empty() || crate::trust::is_trusted(&ext) {
         cfg.hooks = ext.hooks;
         cfg.mcp.extend(ext.mcp);
+        cfg.devcontainer_trusted = cfg.devcontainer.is_some();
     } else {
         cfg.untrusted = Some(ext);
     }
