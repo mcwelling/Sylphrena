@@ -235,3 +235,18 @@ fn container_engine_is_read_and_a_bad_one_is_reported() {
     assert_eq!(cfg.container.engine(), None);
     assert!(cfg.config_warnings.iter().any(|w| w.contains("\"lxc\"")), "{:?}", cfg.config_warnings);
 }
+
+#[test]
+fn container_user_is_read_and_a_bad_one_is_reported() {
+    use syl_core::container::RunAs;
+    let tmp = tempfile::tempdir().unwrap();
+    let load = |text: &str| {
+        std::fs::write(tmp.path().join("config.toml"), text).unwrap();
+        build_config(&CliArgs::default(), tmp.path())
+    };
+    assert_eq!(load("[container]\nuser = \"host\"\n").container.run_as(), RunAs::HostUser);
+    assert_eq!(load("").container.run_as(), RunAs::Auto);
+    let cfg = load("[container]\nuser = \"admin\"\n");
+    assert_eq!(cfg.container.run_as(), RunAs::Auto);
+    assert!(cfg.config_warnings.iter().any(|w| w.contains("\"admin\"")), "{:?}", cfg.config_warnings);
+}

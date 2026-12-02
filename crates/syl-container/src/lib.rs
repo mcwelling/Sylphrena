@@ -35,6 +35,8 @@ pub fn profile(project_dir: &Path) -> Profile {
     p.options_label = OPTIONS_LABEL.to_string();
     p.legacy_name = Some(LEGACY_CONTAINER_NAME.to_string());
     p.setup = Some(SETUP_TOOLS_CMD.to_string());
+    // Rust lives outside /root, so any user can run and update it.
+    p.env.extend(["CARGO_HOME=/usr/local/cargo".into(), "RUSTUP_HOME=/usr/local/rustup".into()]);
     // .syl/ is mounted read-only over the workspace copy so code running
     // in the container can't rewrite Syl's memory (injected into the
     // system prompt), workflows (run as commands), session or log.
@@ -43,7 +45,7 @@ pub fn profile(project_dir: &Path) -> Profile {
     let home = std::env::var("HOME").unwrap_or_default();
     let ssh_dir = Path::new(&home).join(".ssh");
     if !home.is_empty() && ssh_dir.exists() {
-        p.mounts.push(Mount::read_only(&ssh_dir, "/root/.ssh"));
+        p.mounts.push(Mount::read_only(&ssh_dir, HOST_SSH_DIR));
         p.after_start.push(SSH_SETUP_CMD.to_string());
     }
     // The host's git identity.
@@ -60,18 +62,20 @@ pub fn profile(project_dir: &Path) -> Profile {
     p
 }
 
-/// Copies the read-only SSH keys (ssh refuses keys it doesn't own) and wraps
-/// ssh so it uses the copied config and known_hosts.
+/// Where the host's `~/.ssh` is mounted, read-only.
+const HOST_SSH_DIR: &str = "/run/host-ssh";
+
+/// Copies the read-only SSH keys into the user's own `~/.ssh` (ssh refuses
+/// keys it doesn't own, and the mount keeps the host's owner), whichever
+/// user commands run as.
 const SSH_SETUP_CMD: &str = "bash -c '\
-    cp -rp /root/.ssh/. /tmp/.ssh/ 2>/dev/null || true \
-    && chown -R root:root /tmp/.ssh \
-    && chmod 700 /tmp/.ssh \
-    && find /tmp/.ssh -type f -exec chmod 600 {} \\; \
-    && find /tmp/.ssh -name \"*.pub\" -exec chmod 644 {} \\; \
-    && [ -f /tmp/.ssh/config ] || touch /tmp/.ssh/config \
-    && ssh-keyscan -H github.com >> /tmp/.ssh/known_hosts 2>/dev/null \
-    && printf \"#!/bin/sh\\nexec /usr/bin/ssh -F /tmp/.ssh/config -o UserKnownHostsFile=/tmp/.ssh/known_hosts \\\"\\$@\\\"\\n\" > /usr/local/bin/ssh \
-    && chmod +x /usr/local/bin/ssh\
+    mkdir -p \"$HOME/.ssh\" \
+    && cp -r /run/host-ssh/. \"$HOME/.ssh/\" 2>/dev/null; \
+    chmod 700 \"$HOME/.ssh\" \
+    && find \"$HOME/.ssh\" -type f -exec chmod 600 {} \\; \
+    && find \"$HOME/.ssh\" -name \"*.pub\" -exec chmod 644 {} \\; ; \
+    ssh-keyscan -H github.com >> \"$HOME/.ssh/known_hosts\" 2>/dev/null; \
+    true\
 '";
 
 /// Syl's tools, on top of Urithiru's base (which has git, curl,
@@ -86,12 +90,16 @@ const SETUP_TOOLS_CMD: &str = concat!(
     // yq, for this machine's architecture (amd64 or arm64)
     "wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_$(dpkg --print-architecture) && ",
     "chmod +x /usr/local/bin/yq && ",
-    // Rust toolchain via rustup
-    "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal && ",
+    // Rust toolchain via rustup, outside /root and writable by any user, so
+    // it works whether commands run as root or as the host user. The
+    // profile sets the same CARGO_HOME and RUSTUP_HOME for commands.
+    "export CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup && ",
+    "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain stable --profile minimal && ",
+    "chmod -R a+rwX /usr/local/cargo /usr/local/rustup && ",
     // Symlink into /usr/local/bin so non-login bash shells find cargo/rustc
-    "ln -sf /root/.cargo/bin/cargo /usr/local/bin/cargo && ",
-    "ln -sf /root/.cargo/bin/rustc /usr/local/bin/rustc && ",
-    "ln -sf /root/.cargo/bin/rustup /usr/local/bin/rustup && ",
+    "ln -sf /usr/local/cargo/bin/cargo /usr/local/bin/cargo && ",
+    "ln -sf /usr/local/cargo/bin/rustc /usr/local/bin/rustc && ",
+    "ln -sf /usr/local/cargo/bin/rustup /usr/local/bin/rustup && ",
     "rm -rf /var/lib/apt/lists/*"
 );
 
@@ -115,5 +123,14 @@ mod tests {
     fn yq_matches_the_machine() {
         assert!(SETUP_TOOLS_CMD.contains("yq_linux_$(dpkg --print-architecture)"));
         assert!(!SETUP_TOOLS_CMD.contains("amd64"));
+    }
+
+    #[test]
+    fn nothing_depends_on_running_as_root() {
+        assert!(!SETUP_TOOLS_CMD.contains("/root"), "tools must be usable by the host user");
+        assert!(!SSH_SETUP_CMD.contains("/root") && !SSH_SETUP_CMD.contains("/usr/local/bin"));
+        let p = profile(Path::new("/Users/me/code/a"));
+        assert!(p.env.contains(&"CARGO_HOME=/usr/local/cargo".to_string()));
+        assert!(p.mounts.iter().all(|m| !m.container.starts_with("/root")));
     }
 }
