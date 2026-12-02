@@ -161,6 +161,7 @@ Claude has these built-in tools, all running inside the container:
 | `dispatch_agent` | Fetch a URL and process it with the `fetch` subagent (Haiku) |
 | `show_image` | Render an image in the terminal |
 | `env_show` | What the container has: image, packages, runtimes, tools added this session |
+| `env_check` | Run a build or test command and say whether a failure is the environment's (a missing command, header, library or runtime) or the code's, with the `env_add` that would fix it. Held to `run_bash`'s permission rules |
 | `env_add` | Install a missing tool (from mise's registry) or Debian package into the container now, and propose the change to `mise.toml` or `urithiru.toml` that would keep it. Syl shows you the diff; your files aren't changed |
 
 Read-only calls (`read_file`, `grep`, `glob`, `ls`, `memory_read`) made together run in parallel.

@@ -44,6 +44,57 @@ pub async fn env_add(input: &Value, container: &Container, cancel: &Cancellation
     }
 }
 
+/// Run a command and report whether a failure is the environment's or the
+/// code's, with the `env_add` that would fix each environment finding.
+pub async fn env_check(input: &Value, config: &crate::config::AppConfig, container: &Container, cancel: &CancellationToken) -> (String, bool) {
+    let Some(command) = input["command"].as_str().filter(|c| !c.trim().is_empty()) else {
+        return ("[Tool error: env_check needs a command]".into(), true);
+    };
+    let secs = input["timeout_secs"].as_u64().unwrap_or(config.timeout_ms / 1000).clamp(1, 24 * 3600);
+    match container.env_check(command, std::time::Duration::from_secs(secs), cancel).await {
+        Ok(r) => (describe_check(&r), false),
+        Err(syl_container::ExecError::Cancelled) => ("[Cancelled]".into(), true),
+        Err(e) => (format!("[Tool error: {e}]"), true),
+    }
+}
+
+/// The check for the model: the verdict first, then each finding with its
+/// suggestion, then the output's tails.
+fn describe_check(r: &Value) -> String {
+    let status = r["status"].as_str().unwrap_or("unknown");
+    let mut out = match status {
+        "passed" => "Passed.".to_string(),
+        "environment" => "Failed, and the environment is at fault:".to_string(),
+        "code" => "Failed, and nothing points at the environment: look at the code (or at a failure Urithiru doesn't recognise).".to_string(),
+        "timed_out" => format!("Timed out: {}.", r["note"].as_str().unwrap_or("")),
+        "not_running" => format!("Not run: {}.", r["note"].as_str().unwrap_or("")),
+        other => format!("Status: {other}."),
+    };
+    if let Some(code) = r["exit_code"].as_i64() {
+        out.push_str(&format!(" (exit {code})"));
+    }
+    for f in r["findings"].as_array().into_iter().flatten() {
+        out.push_str(&format!("\n- {}: {}", f["kind"].as_str().unwrap_or(""), f["what"].as_str().unwrap_or("")));
+        if let Some(s) = f["suggestion"].as_object() {
+            out.push_str(&format!(
+                " → env_add {{\"name\": \"{}\", \"kind\": \"{}\"}} ({} confidence)",
+                s["env_add"]["name"].as_str().unwrap_or(""),
+                s["env_add"]["kind"].as_str().unwrap_or("auto"),
+                s["confidence"].as_str().unwrap_or("")
+            ));
+        }
+        if let Some(line) = f["line"].as_str().filter(|l| !l.is_empty()) {
+            out.push_str(&format!("\n  from: {line}"));
+        }
+    }
+    for (label, key) in [("stdout", "stdout_tail"), ("stderr", "stderr_tail")] {
+        if let Some(t) = r[key].as_str().filter(|t| !t.trim().is_empty()) {
+            out.push_str(&format!("\n\n{label} (last lines):\n{t}"));
+        }
+    }
+    out
+}
+
 /// The result for the model: what's installed, and the change to show the
 /// user.
 fn describe(a: &syl_container::env::Added) -> String {
@@ -91,5 +142,21 @@ mod tests {
         assert!(err && out.contains("auto, tool or package"), "{out}");
         let (out, err) = env_add(&serde_json::json!({"name": "jq"}), &c, &cancel).await;
         assert!(err && out.contains("isn't running"), "{out}");
+    }
+
+    #[test]
+    fn the_check_reads_as_a_verdict_with_suggestions() {
+        let r = serde_json::json!({
+            "status": "environment", "exit_code": 1,
+            "findings": [{"kind": "missing_header", "what": "openssl/ssl.h",
+                "line": "x.c:1:10: fatal error: openssl/ssl.h: No such file or directory",
+                "suggestion": {"env_add": {"name": "libssl-dev", "kind": "package"}, "confidence": "high"}}],
+            "stdout_tail": "", "stderr_tail": "x.c:1:10: fatal error: openssl/ssl.h: No such file or directory"
+        });
+        let out = describe_check(&r);
+        assert!(out.starts_with("Failed, and the environment is at fault: (exit 1)"), "{out}");
+        assert!(out.contains("- missing_header: openssl/ssl.h → env_add {\"name\": \"libssl-dev\", \"kind\": \"package\"} (high confidence)"), "{out}");
+        assert!(out.contains("stderr (last lines):"));
+        assert!(describe_check(&serde_json::json!({"status": "code", "exit_code": 1})).contains("look at the code"));
     }
 }

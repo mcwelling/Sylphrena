@@ -1840,3 +1840,58 @@ async fn env_add_installs_through_urithiru_and_proposes_the_change() {
     assert!(add["description"].as_str().unwrap().contains("show it to the user"));
     assert!(tool_names(first).contains(&"env_show".to_string()));
 }
+
+/// env_check runs the command and reports a missing header as the
+/// environment's, with the env_add that fixes it; a plain failure is the
+/// code's.
+#[tokio::test]
+async fn env_check_tells_the_model_whose_fault_a_failure_is() {
+    let header = "echo 'tls.c:1:10: fatal error: openssl/ssl.h: No such file or directory' >&2; exit 1";
+    let server = model_server(vec![
+        ok(tool_calls_stream(&[
+            ("h", "env_check", json!({"command": header})),
+            ("c", "env_check", json!({"command": "echo 'assertion failed: 2 != 3' >&2; exit 1"})),
+            ("p", "env_check", json!({"command": "true"})),
+        ])),
+        ok(text_stream("checked")),
+    ])
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = start_with(test_config(&server), tmp, SessionStart::New).await;
+    h.send(AgentCommand::Prompt("why does the build fail?".into()));
+    let events = until_turn_ended(&mut h).await;
+    let (out, is_error) = result_of(&events, "h");
+    assert!(!is_error, "{out}");
+    assert!(out.starts_with("Failed, and the environment is at fault: (exit 1)"), "{out}");
+    assert!(out.contains("missing_header: openssl/ssl.h → env_add {\"name\": \"libssl-dev\", \"kind\": \"package\"} (high confidence)"), "{out}");
+    assert!(result_of(&events, "c").0.contains("look at the code"));
+    assert!(result_of(&events, "p").0.starts_with("Passed."));
+    let first = &request_bodies(&server).await[0];
+    assert!(tool_names(first).contains(&"env_check".to_string()));
+}
+
+/// In plan mode env_check is held to run_bash's rules: a git commit is
+/// refused, and what a check changes in the workspace is put back.
+#[tokio::test]
+async fn plan_mode_holds_env_check_to_run_bashs_rules() {
+    let server = model_server(vec![
+        ok(tool_calls_stream(&[
+            ("g", "env_check", json!({"command": "git commit -m sneaky"})),
+            ("b", "env_check", json!({"command": "echo built > out.o; echo done"})),
+        ])),
+        ok(text_stream("planned")),
+    ])
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("project")).unwrap();
+    let mut h = start_with(test_config(&server), tmp, SessionStart::New).await;
+    h.send(AgentCommand::SetMode(Mode::Plan));
+    assert_eq!(next_event(&mut h).await, AgentEvent::ModeChanged { mode: Mode::Plan });
+    h.send(AgentCommand::Prompt("plan it".into()));
+    let events = until_turn_ended(&mut h).await;
+    let (g, g_err) = result_of(&events, "g");
+    assert!(g_err, "a git commit is refused in plan mode: {g}");
+    let (b, b_err) = result_of(&events, "b");
+    assert!(b_err && b.contains("Passed.") && b.contains("put back"), "{b}");
+    assert!(!h.project().join("out.o").exists(), "the build's output was put back");
+}
