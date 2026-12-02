@@ -258,7 +258,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1207,7 +1207,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1596,7 +1596,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1941,10 +1941,11 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 [[package]]
 name = "urithiru"
 version = "0.1.0"
-source = "git+https://github.com/mcwelling/urithiru#2328f0ca5c80b4c5945b548c0f6017ff11bfe374"
+source = "git+https://github.com/mcwelling/urithiru#98b946f01e486c28d9d3bec670d8e4bbf90cf579"
 dependencies = [
  "anyhow",
  "hex",
+ "libc",
  "serde_json",
  "sha2",
  "tempfile",
@@ -1957,7 +1958,7 @@ dependencies = [
 [[package]]
 name = "urithiru-core"
 version = "0.1.0"
-source = "git+https://github.com/mcwelling/urithiru#2328f0ca5c80b4c5945b548c0f6017ff11bfe374"
+source = "git+https://github.com/mcwelling/urithiru#98b946f01e486c28d9d3bec670d8e4bbf90cf579"
 
 [[package]]
 name = "url"
