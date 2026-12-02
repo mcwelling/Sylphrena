@@ -16,7 +16,8 @@ use syl_core::shared::SharedState;
 /// The container a project's config asks for.
 pub fn container_for(project_dir: &Path, config: &AppConfig) -> Container {
     let defaults = ContainerOptions::default();
-    let c = syl_container::for_project(project_dir).with_options(ContainerOptions {
+    let packages = config.container.packages.clone().unwrap_or_default();
+    let c = syl_container::for_project_with_packages(project_dir, &packages).with_options(ContainerOptions {
         network: config.container.network.clone(),
         memory: config.container.memory.clone().unwrap_or(defaults.memory),
         cpus: config.container.cpus.clone(),
