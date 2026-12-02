@@ -323,6 +323,9 @@ fn response_result(m: Value) -> Result<Value, String> {
 
 /// Start a stdio server process and the tasks that read and write it.
 fn spawn_stdio(mut cmd: tokio::process::Command) -> anyhow::Result<Transport> {
+    // A server lives as long as the session: it mustn't keep another
+    // command's pipe open (see urithiru::spawn).
+    syl_container::spawn::close_inherited_async(&mut cmd);
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())

@@ -73,7 +73,7 @@ pub fn profile(project_dir: &Path) -> Profile {
     }
     // The host's git identity.
     for key in ["user.name", "user.email"] {
-        let value = std::process::Command::new("git")
+        let value = urithiru::spawn::close_inherited(&mut std::process::Command::new("git"))
             .args(["config", "--global", key])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
