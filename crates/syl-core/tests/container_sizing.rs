@@ -15,7 +15,8 @@ use tokio_util::sync::CancellationToken;
 /// - `info`: a 4 GiB VM with 4 CPUs
 /// - `exec ... memory.events`: `oom_kill N`, N one more on each call
 /// - `exec ... URITHIRU_EXEC=` (the kill script): nothing
-/// - other `exec`s: runs the command on the host, dropping `timeout N`
+/// - other `exec`s: runs the command on the host, dropping Urithiru's check
+///   for a cancelled exec and `timeout N`
 fn logging_podman(dir: &Path) -> PathBuf {
     let fake = dir.join("podman");
     std::fs::write(
@@ -45,6 +46,7 @@ case "$1" in
       esac
     done
     shift
+    if [ "$1" = /bin/sh ] && [ "$4" = urithiru-exec ]; then shift 4; fi
     if [ "$1" = timeout ]; then shift 4; fi
     exec "$@"
     ;;
