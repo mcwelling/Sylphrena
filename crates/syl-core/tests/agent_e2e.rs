@@ -1351,40 +1351,68 @@ async fn a_turn_is_checkpointed_and_can_be_restored() {
 
 /// A tiny MCP server (stdio, NDJSON) written in Python: one read-only tool
 /// `shout` and one `delete_all` that isn't, plus server instructions.
-const MCP_SERVER: &str = r#"
-import json, sys
-for line in sys.stdin:
-    msg = json.loads(line)
-    mid, method = msg.get("id"), msg.get("method")
-    if mid is None:
-        continue
-    if method == "initialize":
-        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
-                  "serverInfo": {"name": "toy", "version": "1"}, "instructions": "Use shout for emphasis."}
-    elif method == "tools/list":
-        result = {"tools": [
-            {"name": "shout", "description": "Uppercase text", "annotations": {"readOnlyHint": True},
+/// The toy MCP server the tests talk to. It runs as this test binary
+/// itself, started again with `SYL_TOY_MCP` set (see `toy_mcp_server`), so
+/// the tests need no Python on the host. They used to run a Python script
+/// through `/usr/bin/python3`, which on macOS is a command-line-tools shim:
+/// twice it never answered `initialize` within Syl's whole 60 s connect
+/// window, and the tests timed out.
+fn toy_reply(msg: &serde_json::Value) -> Option<serde_json::Value> {
+    let id = msg.get("id")?.clone();
+    let result = match msg["method"].as_str().unwrap_or("") {
+        "initialize" => json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+            "serverInfo": {"name": "toy", "version": "1"}, "instructions": "Use shout for emphasis."}),
+        "tools/list" => json!({"tools": [
+            {"name": "shout", "description": "Uppercase text", "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
             {"name": "delete_all", "description": "Deletes things",
-             "inputSchema": {"type": "object", "properties": {}}}]}
-    elif method == "tools/call":
-        args = msg["params"].get("arguments", {})
-        if msg["params"]["name"] == "shout":
-            result = {"content": [{"type": "text", "text": args.get("text", "").upper()}]}
-        else:
-            result = {"content": [{"type": "text", "text": "deleted"}], "isError": False}
-    else:
-        print(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "no"}}), flush=True)
-        continue
-    print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}), flush=True)
-"#;
+             "inputSchema": {"type": "object", "properties": {}}}]}),
+        "tools/call" => {
+            let args = &msg["params"]["arguments"];
+            if msg["params"]["name"] == "shout" {
+                json!({"content": [{"type": "text", "text": args["text"].as_str().unwrap_or("").to_uppercase()}]})
+            } else {
+                json!({"content": [{"type": "text", "text": "deleted"}], "isError": false})
+            }
+        }
+        _ => return Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "no"}})),
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
 
+/// Not a test: the toy MCP server, when this binary is started with
+/// `SYL_TOY_MCP` set to a file it notes its start in. The test harness's own
+/// lines on stdout aren't JSON, and Syl skips those.
+#[test]
+fn toy_mcp_server() {
+    let Some(started) = std::env::var_os("SYL_TOY_MCP") else { return };
+    use std::io::{BufRead, Write};
+    let _ = std::fs::write(&started, "started\n");
+    let stdout = std::io::stdout();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        if let Some(reply) = toy_reply(&msg) {
+            let mut out = stdout.lock();
+            let _ = writeln!(out, "{reply}");
+            let _ = out.flush();
+        }
+    }
+    std::process::exit(0);
+}
+
+/// Config with the toy server, and the file it notes its start in.
 fn mcp_config(server: &MockServer, tmp: &tempfile::TempDir) -> AppConfig {
-    let script = tmp.path().join("project/toy_mcp.py");
     std::fs::create_dir_all(tmp.path().join("project")).unwrap();
-    std::fs::write(&script, MCP_SERVER).unwrap();
-    let mcp: syl_core::mcp::McpServerConfig =
-        toml::from_str(&format!("name = \"toy\"\ncommand = \"python3\"\nargs = [\"{}\"]", script.display())).unwrap();
+    let started = tmp.path().join("toy-mcp-started");
+    let exe = std::env::current_exe().unwrap();
+    let mcp = syl_core::mcp::McpServerConfig {
+        name: "toy".into(),
+        command: Some(exe.display().to_string()),
+        args: vec!["--exact".into(), "toy_mcp_server".into(), "--nocapture".into(), "--test-threads=1".into(), "-q".into()],
+        env: [("SYL_TOY_MCP".to_string(), started.display().to_string())].into(),
+        ..toml::from_str("name = \"toy\"\ncommand = \"x\"").unwrap()
+    };
     AppConfig { mcp: vec![mcp], ..test_config(server) }
 }
 
