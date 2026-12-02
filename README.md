@@ -45,6 +45,8 @@ syl
 
 On first run Syl builds its image: Urithiru's Debian base (trixie-slim, with packages from a pinned archive snapshot) plus Syl's tools. The image is tagged `syl-agent-ready:<hash>`, a hash of what went into it, so later starts reuse it and a change to the tool list builds a new one. Available Claude models are fetched from the API on every startup — the picker is always current.
 
+Languages your project declares, in `mise.toml`, `.tool-versions`, `.nvmrc`, `.python-version` or `go.mod`, are installed with mise into a volume every project shares (`urithiru-mise`), so the agent finds the right Node, Python or Go without anything being baked into the image. A second project asking for the same version installs nothing. Rust stays with rustup, which reads `rust-toolchain.toml`.
+
 ## CLI Options
 
 | Flag | Default | Description |
