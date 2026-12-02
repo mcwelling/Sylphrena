@@ -9,8 +9,8 @@ pub use urithiru::*;
 
 /// Containers are named `syl-agent-<hash>`.
 pub const NAME_PREFIX: &str = "syl-agent";
-/// Image committed after the first cold start so later starts skip setup.
-pub const BAKED_IMAGE: &str = "syl-agent-ready:latest";
+/// Repository Syl's image is tagged in: `syl-agent-ready:<hash of its inputs>`.
+pub const IMAGE_REPO: &str = "syl-agent-ready";
 /// Container name used by Syl versions before per-project names existed.
 pub const LEGACY_CONTAINER_NAME: &str = "syl-agent";
 /// Label recording the options a container was started with.
@@ -31,7 +31,7 @@ pub fn for_project(project_dir: &Path) -> Container {
 pub fn profile(project_dir: &Path) -> Profile {
     let state_dir = project_dir.join(".syl");
     let mut p = Profile::new(NAME_PREFIX, state_dir.join("container-ready"));
-    p.baked_image = BAKED_IMAGE.to_string();
+    p.image_repo = IMAGE_REPO.to_string();
     p.options_label = OPTIONS_LABEL.to_string();
     p.legacy_name = Some(LEGACY_CONTAINER_NAME.to_string());
     p.setup = Some(SETUP_TOOLS_CMD.to_string());
@@ -74,12 +74,13 @@ const SSH_SETUP_CMD: &str = "bash -c '\
     && chmod +x /usr/local/bin/ssh\
 '";
 
-/// Syl's tools, installed once and baked into [`BAKED_IMAGE`].
+/// Syl's tools, on top of Urithiru's base (which has git, curl,
+/// build-essential, pkg-config, python3, ssh, xz, unzip and mise). Built once
+/// into Syl's image, tagged by a hash of this command.
 const SETUP_TOOLS_CMD: &str = concat!(
     "apt-get update -qq && ",
     "apt-get install -y --no-install-recommends ",
-    "python3 perl jq poppler-utils chafa python3-pil ripgrep ",
-    "git curl wget unzip build-essential pkg-config libssl-dev && ",
+    "perl jq poppler-utils chafa python3-pil ripgrep wget libssl-dev file less && ",
     // timg is arch-specific — install best-effort so it never blocks the chain
     "apt-get install -y timg 2>/dev/null || echo 'timg not available in repos, skipping' && ",
     // yq, for this machine's architecture (amd64 or arm64)
@@ -90,7 +91,8 @@ const SETUP_TOOLS_CMD: &str = concat!(
     // Symlink into /usr/local/bin so non-login bash shells find cargo/rustc
     "ln -sf /root/.cargo/bin/cargo /usr/local/bin/cargo && ",
     "ln -sf /root/.cargo/bin/rustc /usr/local/bin/rustc && ",
-    "ln -sf /root/.cargo/bin/rustup /usr/local/bin/rustup"
+    "ln -sf /root/.cargo/bin/rustup /usr/local/bin/rustup && ",
+    "rm -rf /var/lib/apt/lists/*"
 );
 
 #[cfg(test)]
@@ -101,7 +103,8 @@ mod tests {
     fn keeps_the_names_existing_containers_have() {
         let p = profile(Path::new("/Users/me/code/a"));
         assert_eq!(p.name_prefix, "syl-agent");
-        assert_eq!(p.baked_image, "syl-agent-ready:latest");
+        assert_eq!(p.image_repo, "syl-agent-ready");
+        assert_eq!(p.base_image, None);
         assert_eq!(p.options_label, "syl.options");
         assert_eq!(p.marker, Path::new("/Users/me/code/a/.syl/container-ready"));
         assert_eq!(p.legacy_name.as_deref(), Some("syl-agent"));

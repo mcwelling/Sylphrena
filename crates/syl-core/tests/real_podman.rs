@@ -5,7 +5,8 @@
 //! SYL_REAL_PODMAN=1 cargo test -p syl-core --test real_podman -- --ignored --test-threads=1
 //! ```
 //!
-//! Needs a running podman and the `syl-agent-ready:latest` image. HOME is
+//! Needs a running podman and Syl's image already built (any start builds
+//! it). HOME is
 //! pointed at an empty directory for the test, so the container gets
 //! neither `~/.ssh` nor the git identity; podman itself still gets the real
 //! HOME, through a wrapper, to find its machine.
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use syl_core::config::AppConfig;
-use syl_core::container::{Container, ContainerOptions, ExecError, BAKED_IMAGE};
+use syl_core::container::{Container, ContainerOptions, ExecError};
 use syl_core::tools::bash::run_bash;
 use tokio_util::sync::CancellationToken;
 
@@ -55,26 +56,29 @@ fn enabled() -> bool {
         eprintln!("skipped: set SYL_REAL_PODMAN=1");
         return false;
     }
-    let ok = host_podman()
-        .args(["image", "exists", BAKED_IMAGE])
-        .status()
-        .is_ok_and(|s| s.success());
+    let image = syl_core::container::for_project(std::path::Path::new("/")).with_podman(podman_wrapper()).image();
+    let ok = host_podman().args(["image", "exists", &image]).status().is_ok_and(|s| s.success());
     if !ok {
-        eprintln!("skipped: no {BAKED_IMAGE} image");
+        eprintln!("skipped: no {image} image");
     }
     ok
 }
 
-fn throwaway(options: ContainerOptions) -> Throwaway {
+/// A podman that runs with the real HOME, for containers started while the
+/// test's HOME is the empty one.
+fn podman_wrapper() -> std::path::PathBuf {
     let (real_home, home) = homes();
-    let project = tempfile::tempdir().unwrap();
     let podman = home.path().join("podman");
     let real = String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v podman"]).output().unwrap().stdout)
         .unwrap();
     std::fs::write(&podman, format!("#!/bin/sh\nHOME='{real_home}' exec '{}' \"$@\"\n", real.trim())).unwrap();
     std::fs::set_permissions(&podman, std::fs::Permissions::from_mode(0o755)).unwrap();
+    podman
+}
 
-    let container = syl_core::container::for_project(project.path()).with_podman(podman.clone()).with_options(options);
+fn throwaway(options: ContainerOptions) -> Throwaway {
+    let project = tempfile::tempdir().unwrap();
+    let container = syl_core::container::for_project(project.path()).with_podman(podman_wrapper()).with_options(options);
     assert!(container.name().starts_with("syl-agent-"));
     let t = Throwaway { container, _project: project };
     t.container.start_or_resume(false, &|m| eprintln!("{m}")).unwrap();

@@ -184,14 +184,14 @@ syl starts
    │     YES → podman start {name}; verify /workspace mount still live
    │     NO  → podman rm -f (plus any legacy `syl-agent` container for this project); cold start
    │
-   └─ cold start
-         ├─ syl-agent-ready:latest image exists? → run from baked image (fast)
-         └─ base image (mcr.microsoft.com/devcontainers/base:ubuntu)
-               → apt install dev tools + rustup
-               → podman commit → syl-agent-ready:latest (baked for next time)
+   └─ cold start (Urithiru)
+         ├─ urithiru-base:<hash> exists?   no → build images/base.Containerfile
+         │                                      (trixie-slim by digest, apt snapshot, mise)
+         ├─ syl-agent-ready:<hash> exists? no → build FROM the base, RUN Syl's tool install
+         └─ podman run from syl-agent-ready:<hash>
 ```
 
-**Container name:** `syl-agent-<hash>`, where `<hash>` is the first 10 hex characters of SHA-256 of the canonical project path. Each project gets its own container, so several Syl sessions can run side by side. The baked image (`syl-agent-ready:latest`) is shared.
+**Container name:** `syl-agent-<hash>`, where `<hash>` is the first 10 hex characters of SHA-256 of the canonical project path. Each project gets its own container, so several Syl sessions can run side by side. Syl's image (`syl-agent-ready:<hash>`) is shared. Its tag is a hash of the base, the tool install command and the architecture, so changing any of them builds a new image. `--fresh` removes it only if no other project's container uses it.
 
 Before every batch of tool calls `Container::ensure` runs `podman inspect`. If the container has died (OOM, sleep/wake, manual removal), it is automatically resummons before the tool runs.
 
