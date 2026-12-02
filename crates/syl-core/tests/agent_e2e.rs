@@ -1437,6 +1437,39 @@ async fn mcp_tools_are_offered_and_called_through_the_container() {
     assert!(h.log(&h.session.id).iter().any(|e| matches!(e.kind, EntryKind::ToolSet { .. })));
 }
 
+/// An MCP server lives as long as the session, so it mustn't keep a pipe it
+/// inherited by mistake. On macOS std makes a pipe and only then marks it
+/// close-on-exec; a server spawned in between would hold the pipe, and
+/// whoever reads it would wait for the session to end. This pipe stands in
+/// for one caught in that moment.
+#[tokio::test]
+#[cfg(target_os = "macos")]
+async fn an_mcp_server_does_not_keep_a_pipe_it_inherited() {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    let mut fds = [0; 2];
+    // SAFETY: two fresh descriptors, each owned by one File.
+    let (mut read, write) = unsafe {
+        assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+        (std::fs::File::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1]))
+    };
+    let server = model_server(vec![ok(text_stream("hi"))]).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let config = mcp_config(&server, &tmp);
+    let started = tmp.path().join("toy-mcp-started");
+    let mut h = start_with(config, tmp, SessionStart::New).await;
+    // The servers connect for the first turn.
+    h.send(AgentCommand::Prompt("hi".into()));
+    until_turn_ended(&mut h).await;
+    assert!(started.exists(), "the server is running");
+    drop(write);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(read.read(&mut [0; 1]).map_err(|e| e.to_string())));
+    let got = rx.recv_timeout(Duration::from_secs(5));
+    drop(h);
+    assert_eq!(got, Ok(Ok(0)), "the pipe closed while the server ran");
+}
+
 #[tokio::test]
 async fn plan_mode_refuses_mcp_tools_that_dont_say_they_only_read() {
     let server = model_server(vec![

@@ -24,5 +24,6 @@ sha2.workspace = true
 hex.workspace = true
 
 [dev-dependencies]
+libc = "0.2"
 tempfile.workspace = true
 wiremock.workspace = true

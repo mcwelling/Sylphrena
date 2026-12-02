@@ -52,6 +52,7 @@ impl Checkpoints {
 
     fn git(&self) -> Command {
         let mut c = Command::new("git");
+        syl_container::spawn::close_inherited(&mut c);
         // Nothing of the user's git environment applies here (GIT_DIR,
         // GIT_CONFIG_PARAMETERS, GIT_OBJECT_DIRECTORY, ...).
         for (k, _) in std::env::vars_os() {
@@ -94,7 +95,7 @@ impl Checkpoints {
             return Ok(());
         }
         std::fs::create_dir_all(&self.git_dir)?;
-        let out = Command::new("git")
+        let out = syl_container::spawn::close_inherited(&mut Command::new("git"))
             .args(["init", "--bare", "--quiet"])
             .arg(&self.git_dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")

@@ -45,7 +45,7 @@ pub fn gather_workspace_context(project_dir: &Path) -> String {
 /// Run a shell command via `sh -c` in the given directory.
 /// Returns stdout on success (exit 0 or non-zero), None if the process couldn't spawn.
 fn run_sh(cmd: &str, dir: &Path) -> Option<String> {
-    let out = Command::new("sh")
+    let out = syl_container::spawn::close_inherited(&mut Command::new("sh"))
         .args(["-c", cmd])
         .current_dir(dir)
         .output()
@@ -56,7 +56,7 @@ fn run_sh(cmd: &str, dir: &Path) -> Option<String> {
 /// Run a simple command (no shell) in the given directory.
 /// Returns stdout on exit 0, empty string on non-zero, None if spawn failed.
 fn run_cmd(prog: &str, args: &[&str], dir: &Path) -> Option<String> {
-    let out = Command::new(prog)
+    let out = syl_container::spawn::close_inherited(&mut Command::new(prog))
         .args(args)
         .current_dir(dir)
         .output()
