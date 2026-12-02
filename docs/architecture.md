@@ -191,6 +191,8 @@ syl starts
          └─ podman run from syl-agent-ready:<hash>
 ```
 
+**Sharing a project's container.** Several Syl sessions (or Syl and Bondsmith) can share one project's container. Urithiru holds a session lock for each, and a start never removes the container while another session holds one: `--fresh` is refused, and a session with different container settings uses the container as it is. On a clean exit Syl calls `remove_if_unused`, so the container is removed only when the last session on the project leaves.
+
 **Container name:** `syl-agent-<hash>`, where `<hash>` is the first 10 hex characters of SHA-256 of the canonical project path. Each project gets its own container, so several Syl sessions can run side by side. Syl's image (`syl-agent-ready:<hash>`) is shared. Its tag is a hash of the base, the tool install command and the architecture, so changing any of them builds a new image. `--fresh` removes it only if no other project's container uses it.
 
 Before every batch of tool calls `Container::ensure` runs `podman inspect`. If the container has died (OOM, sleep/wake, manual removal), it is automatically resummons before the tool runs.

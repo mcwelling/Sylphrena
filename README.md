@@ -60,7 +60,7 @@ Languages your project declares, in `mise.toml`, `.tool-versions`, `.nvmrc`, `.p
 | `--image <mode>` | `auto` | `kitty` / `iterm2` / `sixel` / `symbols` |
 | `--continue`, `-c` | — | Continue the most recent session that has messages |
 | `--resume [id]` | — | Resume a session by id, id prefix, number from `/sessions`, or name (the most recent without one) |
-| `--fresh` | — | Nuke the container and start clean |
+| `--fresh` | — | Nuke the container and start clean (refused while another session on the project is using it) |
 | `--no-banner` | — | Skip the startup portrait |
 | `--light` | — | Light terminal colour theme |
 | `--help` | — | Show this help |

@@ -1940,7 +1940,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 [[package]]
 name = "urithiru"
 version = "0.1.0"
-source = "git+https://github.com/mcwelling/urithiru#40d9cb2f89fdfa014e49a2fba58ff8497006d3a8"
+source = "git+https://github.com/mcwelling/urithiru#2328f0ca5c80b4c5945b548c0f6017ff11bfe374"
 dependencies = [
  "anyhow",
  "hex",
@@ -1950,7 +1950,13 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml_edit",
+ "urithiru-core",
 ]
+
+[[package]]
+name = "urithiru-core"
+version = "0.1.0"
+source = "git+https://github.com/mcwelling/urithiru#2328f0ca5c80b4c5945b548c0f6017ff11bfe374"
 
 [[package]]
 name = "url"
