@@ -243,3 +243,46 @@ async fn env_add_installs_into_a_running_container() {
     let (shown, _) = syl_core::tools::env::env_show(c).await;
     assert!(shown.contains("protoc"), "{shown}");
 }
+
+/// env_check for real, as Syl's agent calls it: a real gcc's missing
+/// header is the environment's, with libssl-dev suggested; following it
+/// with env_add makes the build pass; a failing test is the code's.
+#[tokio::test]
+#[ignore]
+async fn env_check_follows_through_with_env_add() {
+    if std::env::var("SYL_REAL_PODMAN").as_deref() != Ok("1") {
+        eprintln!("skipped: set SYL_REAL_PODMAN=1");
+        return;
+    }
+    let t = throwaway(ContainerOptions::default());
+    let c = &t.container;
+    std::fs::write(c.project_dir().join("tls.c"), "#include <openssl/ssl.h>\nint main(void) { return 0; }\n").unwrap();
+    let config = AppConfig { timeout_ms: 120_000, ..Default::default() };
+    let cancel = CancellationToken::new();
+    let check = |cmd: &'static str| {
+        let (c, config, cancel) = (c.clone(), config.clone(), cancel.clone());
+        async move {
+            let (out, is_error) = syl_core::tools::env::env_check(&json!({"command": cmd}), &config, &c, &cancel).await;
+            eprintln!("--- env_check {cmd} ---\n{out}");
+            assert!(!is_error, "{out}");
+            out
+        }
+    };
+
+    // Syl's image has libssl-dev (Rust's openssl crates need it), so take
+    // it out first to have something missing.
+    let removed = host_podman()
+        .args(["exec", "--user", "0", c.name(), "sh", "-c", "apt-get remove -y -qq libssl-dev >/dev/null 2>&1; test ! -e /usr/include/openssl/ssl.h"])
+        .status()
+        .unwrap();
+    assert!(removed.success(), "couldn't take libssl-dev out to test with");
+
+    let out = check("gcc -c tls.c").await;
+    assert!(out.starts_with("Failed, and the environment is at fault"), "{out}");
+    assert!(out.contains("env_add {\"name\": \"libssl-dev\", \"kind\": \"package\"} (high confidence)"), "{out}");
+
+    let (added, is_error) = syl_core::tools::env::env_add(&json!({"name": "libssl-dev", "kind": "package"}), c, &cancel).await;
+    assert!(!is_error, "{added}");
+    assert!(check("gcc -c tls.c").await.starts_with("Passed."));
+    assert!(check("echo 'assertion failed: 2 != 3' >&2; exit 1").await.contains("look at the code"));
+}
