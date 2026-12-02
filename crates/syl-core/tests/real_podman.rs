@@ -129,8 +129,9 @@ async fn auto_size_jobs_and_label() {
     // The cgroup's limit, as seen from inside.
     let max = sh(c, "cat /sys/fs/cgroup/memory.max").await;
     assert_eq!(max, (res.memory_mb * 1024 * 1024).to_string());
-    // Nothing has been killed, so the first read is only a baseline.
-    assert_eq!(c.new_oom_kills().await, 0);
+    // Nothing has been killed, so a command reports no kills.
+    let out = c.exec("true", Duration::from_secs(30), &CancellationToken::new()).await.unwrap();
+    assert_eq!(out.oom_kills, 0);
 }
 
 #[tokio::test]

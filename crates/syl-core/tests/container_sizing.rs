@@ -13,10 +13,13 @@ use tokio_util::sync::CancellationToken;
 
 /// A stand-in podman that logs every call to `calls.log` and answers:
 /// - `info`: a 4 GiB VM with 4 CPUs
-/// - `exec ... memory.events`: `oom_kill N`, N one more on each call
 /// - `exec ... URITHIRU_EXEC=` (the kill script): nothing
-/// - other `exec`s: runs the command on the host, dropping Urithiru's check
-///   for a cancelled exec and `timeout N`
+/// - an `exec` through Urithiru's wrapper: runs the command on the host
+///   (without `timeout`), reading the out-of-memory kill count in `oom`
+///   before and after it, as the wrapper does. A command simulates a kill
+///   by adding one to `oom`.
+/// - `exec ... memory.events` (the count at a start): `oom_kill N`
+/// - other `exec`s: runs the command on the host, dropping `timeout N`
 fn logging_podman(dir: &Path) -> PathBuf {
     let fake = dir.join("podman");
     std::fs::write(
@@ -24,29 +27,37 @@ fn logging_podman(dir: &Path) -> PathBuf {
         format!(
             r#"#!/bin/sh
 log="{dir}/calls.log"
+oom="{dir}/oom"
 printf '%s\n' "$*" >> "$log"
 case "$1" in
   info) echo "4294967296 4" ;;
   exec)
     case "$*" in
-      *memory.events*)
-        n=$(cat "{dir}/oom" 2>/dev/null || echo 0)
-        echo "oom_kill $n"
-        echo $((n + 1)) > "{dir}/oom"
-        exit 0 ;;
       *grep\ -qxF\ \'URITHIRU_EXEC=*) exit 0 ;;
     esac
     shift
+    tag=
     while :; do
       case "$1" in
-        --env) shift 2 ;;
+        --env) case "$2" in URITHIRU_EXEC=*) tag=${{2#URITHIRU_EXEC=}} ;; esac; shift 2 ;;
         --workdir) cd "$2" || exit 125; shift 2 ;;
         -i) shift ;;
         *) break ;;
       esac
     done
     shift
-    if [ "$1" = /bin/sh ] && [ "$4" = urithiru-exec ]; then shift 4; fi
+    if [ "$1" = /bin/sh ] && [ "$4" = urithiru-exec ]; then
+      shift 4
+      if [ "$1" = timeout ]; then shift 4; fi
+      a=$(cat "$oom" 2>/dev/null || echo 0)
+      "$@"; rc=$?
+      b=$(cat "$oom" 2>/dev/null || echo 0)
+      printf '\nURITHIRU_OOM:%s %s %s\n' "$tag" "$a" "$b" >&2
+      exit $rc
+    fi
+    case "$*" in
+      *memory.events*) echo "oom_kill $(cat "$oom" 2>/dev/null || echo 0)"; exit 0 ;;
+    esac
     if [ "$1" = timeout ]; then shift 4; fi
     exec "$@"
     ;;
@@ -143,30 +154,39 @@ async fn run_bash_says_when_the_memory_limit_killed_something() {
     let tmp = tempfile::tempdir().unwrap();
     let c = container(tmp.path());
     let config = AppConfig { timeout_ms: 5_000, ..Default::default() };
-    let input = json!({ "command": "echo 'signal: 9, SIGKILL' >&2; exit 101" });
+    // A kill before the start is no command's.
+    std::fs::write(tmp.path().join("oom"), "4\n").unwrap();
+    let start = c.clone();
+    tokio::task::spawn_blocking(move || start.start_or_resume(false, &|_| {})).await.unwrap().unwrap();
 
-    // The first count only sets the baseline: kills from before aren't
-    // this command's.
-    let (out, is_err) = run_bash(&input, &config, &c, None, "a", CancellationToken::new()).await;
+    // A command that fails without a kill gets no note.
+    let plain = json!({ "command": "echo 'signal: 9, SIGKILL' >&2; exit 101" });
+    let (out, is_err) = run_bash(&plain, &config, &c, None, "a", CancellationToken::new()).await;
     assert!(is_err);
     assert!(!out.contains("out of memory"), "{out}");
 
-    // The stand-in counts one more kill on each read.
-    let (out, is_err) = run_bash(&input, &config, &c, None, "b", CancellationToken::new()).await;
+    // One that loses a process to the limit while it runs does.
+    let killed = json!({ "command": "echo $(( $(cat oom) + 1 )) > oom; echo 'signal: 9, SIGKILL' >&2; exit 101" });
+    let (out, is_err) = run_bash(&killed, &config, &c, None, "b", CancellationToken::new()).await;
     assert!(is_err);
     assert!(out.contains("SIGKILL"), "{out}");
+    assert!(!out.contains("URITHIRU_OOM"), "the wrapper's line is taken off: {out}");
     assert!(out.contains("ran out of memory during this command and 1 process was killed"), "{out}");
     assert!(out.contains("limit 3.0 GB, 3 build jobs"), "{out}");
+
+    // The next command started after that kill: no note.
+    let (out, _) = run_bash(&plain, &config, &c, None, "c", CancellationToken::new()).await;
+    assert!(!out.contains("out of memory"), "{out}");
 }
 
 #[tokio::test]
-async fn a_command_that_succeeds_is_not_checked_for_memory_kills() {
+async fn a_command_that_succeeds_gets_no_memory_note() {
     let tmp = tempfile::tempdir().unwrap();
     let c = container(tmp.path());
     let config = AppConfig { timeout_ms: 5_000, ..Default::default() };
     let (out, is_err) = run_bash(&json!({ "command": "echo fine" }), &config, &c, None, "a", CancellationToken::new()).await;
     assert!(!is_err, "{out}");
-    assert!(!calls(tmp.path()).iter().any(|l| l.contains("memory.events")));
+    assert!(!out.contains("URITHIRU_OOM"), "{out}");
 }
 
 #[tokio::test]
