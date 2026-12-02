@@ -203,3 +203,43 @@ async fn run_bash_reports_an_out_of_memory_kill() {
     let (out, _) = run_bash(&json!({ "command": "exit 3" }), &config, c, None, "plain", CancellationToken::new()).await;
     assert!(!out.contains("memory"), "{out}");
 }
+
+/// env_add for real, as Syl's agent calls it: protoc (a tool from mise's
+/// registry, not in Syl's image) and tree (a Debian package) arrive in a
+/// running container, each with a proposed change, and the project's files
+/// are left alone. Builds Syl's image first if it's missing.
+#[tokio::test]
+#[ignore]
+async fn env_add_installs_into_a_running_container() {
+    if std::env::var("SYL_REAL_PODMAN").as_deref() != Ok("1") {
+        eprintln!("skipped: set SYL_REAL_PODMAN=1");
+        return;
+    }
+    let t = throwaway(ContainerOptions::default());
+    let c = &t.container;
+    let mise_toml = c.project_dir().join("mise.toml");
+    std::fs::write(&mise_toml, "[tools]\n# the project's own\n").unwrap();
+    let cancel = CancellationToken::new();
+    let no = c.exec("protoc --version", Duration::from_secs(20), &cancel).await.unwrap();
+    assert!(!no.success(), "protoc was already there");
+
+    let started = Instant::now();
+    let (out, is_error) = syl_core::tools::env::env_add(&json!({"name": "protoc"}), c, &cancel).await;
+    eprintln!("--- env_add protoc ({:?}) ---\n{out}", started.elapsed());
+    assert!(!is_error, "{out}");
+    assert!(out.starts_with("Installed tool protoc "), "{out}");
+    assert!(out.contains("+protoc = \""), "{out}");
+    assert!(sh(c, "protoc --version").await.starts_with("libprotoc "));
+    assert_eq!(std::fs::read_to_string(&mise_toml).unwrap(), "[tools]\n# the project's own\n", "the project isn't edited");
+
+    let started = Instant::now();
+    let (out, is_error) = syl_core::tools::env::env_add(&json!({"name": "tree", "kind": "package"}), c, &cancel).await;
+    eprintln!("--- env_add tree ({:?}) ---\n{out}", started.elapsed());
+    assert!(!is_error, "{out}");
+    assert!(out.contains("+packages = [\"tree\"]"), "{out}");
+    assert!(sh(c, "tree --version").await.starts_with("tree "));
+    assert!(!c.project_dir().join("urithiru.toml").exists());
+
+    let (shown, _) = syl_core::tools::env::env_show(c).await;
+    assert!(shown.contains("protoc"), "{shown}");
+}
