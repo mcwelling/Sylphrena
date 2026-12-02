@@ -531,19 +531,6 @@ async fn closing_a_session_cancels_its_queued_prompts() {
 
 #[tokio::test]
 async fn client_mcp_servers_and_project_commands_reach_the_session() {
-    let script = r#"
-import json, sys
-for line in sys.stdin:
-    m = json.loads(line)
-    if m.get("id") is None: continue
-    if m["method"] == "initialize":
-        r = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "z", "version": "1"}}
-    elif m["method"] == "tools/list":
-        r = {"tools": [{"name": "now", "description": "The time", "inputSchema": {"type": "object"}}]}
-    else:
-        r = {"content": [{"type": "text", "text": "noon"}]}
-    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
-"#;
     let call = sse(&[
         json!({"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"c1","name":"zed__now"}}),
@@ -553,14 +540,17 @@ for line in sys.stdin:
     ]);
     let server = model_server(vec![ok(call), ok(text_stream("it's noon"))]).await;
     let mut c = start(&server, vec![]);
-    let script_path = c.tmp.path().join("zed_mcp.py");
-    std::fs::write(&script_path, script).unwrap();
     std::fs::create_dir_all(c.tmp.path().join("project/.syl/commands")).unwrap();
     std::fs::write(c.tmp.path().join("project/.syl/commands/standup.md"), "---\ndescription: Write my standup\n---\nSummarise yesterday.").unwrap();
 
     c.call("initialize", json!({"protocolVersion": 1})).await;
     let cwd = c.project();
-    let mcp = json!([{"name": "zed", "command": "python3", "args": [script_path.to_string_lossy()], "env": []}]);
+    // The MCP server is this test binary, started again in server mode (see
+    // `zed_mcp_server`), so the test needs no Python on the host.
+    let exe = std::env::current_exe().unwrap();
+    let mcp = json!([{"name": "zed", "command": exe.to_string_lossy(),
+        "args": ["--exact", "zed_mcp_server", "--nocapture", "--test-threads=1", "-q"],
+        "env": [{"name": "SYL_ZED_MCP", "value": "1"}]}]);
     let (msgs, r) = c.call("session/new", json!({"cwd": cwd, "mcpServers": mcp})).await;
     let sid = r["result"]["sessionId"].as_str().unwrap().to_string();
     // The commands come after the reply, once the client knows the session.
@@ -574,4 +564,29 @@ for line in sys.stdin:
     assert_eq!(r["result"]["stopReason"], "end_turn");
     let done = updates(&msgs).into_iter().find(|u| u["toolCallId"] == "c1" && u["status"] == "completed").expect("the MCP call finished");
     assert_eq!(done["rawOutput"], "noon");
+}
+
+/// Not a test: a one-tool MCP server (`now`, answering "noon"), when this
+/// binary is started with `SYL_ZED_MCP` set. The test harness's own lines
+/// on stdout aren't JSON, and Syl skips those.
+#[test]
+fn zed_mcp_server() {
+    if std::env::var_os("SYL_ZED_MCP").is_none() {
+        return;
+    }
+    use std::io::{BufRead, Write};
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(m) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let Some(id) = m.get("id").filter(|i| !i.is_null()) else { continue };
+        let r = match m["method"].as_str() {
+            Some("initialize") => json!({"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "z", "version": "1"}}),
+            Some("tools/list") => json!({"tools": [{"name": "now", "description": "The time", "inputSchema": {"type": "object"}}]}),
+            _ => json!({"content": [{"type": "text", "text": "noon"}]}),
+        };
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": id, "result": r}));
+        let _ = out.flush();
+    }
+    std::process::exit(0);
 }
