@@ -185,6 +185,10 @@ pub struct ContainerConfig {
     /// `"podman"`, `"docker"` or `"auto"` (the default): the first of
     /// Podman and Docker that is running.
     pub engine: Option<String>,
+    /// `"auto"` (the default), `"root"` or `"host"`: which user commands run
+    /// as. auto runs as you on rootful Docker on Linux, so files the agent
+    /// writes stay yours, and as root elsewhere.
+    pub user: Option<String>,
 }
 
 impl ContainerConfig {
@@ -192,6 +196,11 @@ impl ContainerConfig {
     /// which is warned about).
     pub fn engine(&self) -> Option<syl_container::Engine> {
         self.engine.as_deref().and_then(syl_container::Engine::parse)
+    }
+
+    /// The user asked for; auto when unset or not one (which is warned about).
+    pub fn run_as(&self) -> syl_container::RunAs {
+        self.user.as_deref().and_then(syl_container::RunAs::parse).unwrap_or_default()
     }
 }
 
@@ -657,6 +666,11 @@ pub fn build_config(cli: &CliArgs, syl_dir: &Path) -> AppConfig {
             cfg.config_warnings.push(format!(
                 "[container] engine = {e:?} isn't podman, docker or auto; using auto"
             ));
+        }
+    }
+    if let Some(u) = file.container.user.as_deref() {
+        if syl_container::RunAs::parse(u).is_none() {
+            cfg.config_warnings.push(format!("[container] user = {u:?} isn't auto, root or host; using auto"));
         }
     }
     cfg.container = file.container;

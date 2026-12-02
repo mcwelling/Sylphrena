@@ -20,6 +20,7 @@ pub fn container_for(project_dir: &Path, config: &AppConfig) -> Container {
         network: config.container.network.clone(),
         memory: config.container.memory.clone().unwrap_or(defaults.memory),
         cpus: config.container.cpus.clone(),
+        run_as: config.container.run_as(),
     });
     match config.container.engine() {
         Some(e) => c.with_engine(e),

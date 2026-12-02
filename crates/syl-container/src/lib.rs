@@ -35,6 +35,8 @@ pub fn profile(project_dir: &Path) -> Profile {
     p.options_label = OPTIONS_LABEL.to_string();
     p.legacy_name = Some(LEGACY_CONTAINER_NAME.to_string());
     p.setup = Some(SETUP_TOOLS_CMD.to_string());
+    // Rust lives outside /root, so any user can run and update it.
+    p.env.extend(["CARGO_HOME=/usr/local/cargo".into(), "RUSTUP_HOME=/usr/local/rustup".into()]);
     // .syl/ is mounted read-only over the workspace copy so code running
     // in the container can't rewrite Syl's memory (injected into the
     // system prompt), workflows (run as commands), session or log.
@@ -43,8 +45,10 @@ pub fn profile(project_dir: &Path) -> Profile {
     let home = std::env::var("HOME").unwrap_or_default();
     let ssh_dir = Path::new(&home).join(".ssh");
     if !home.is_empty() && ssh_dir.exists() {
-        p.mounts.push(Mount::read_only(&ssh_dir, "/root/.ssh"));
-        p.after_start.push(SSH_SETUP_CMD.to_string());
+        if let Some(mount) = ssh_mount(&ssh_dir, &name_for(project_dir)) {
+            p.mounts.push(mount);
+            p.after_start.push(SSH_SETUP_CMD.to_string());
+        }
     }
     // The host's git identity.
     for key in ["user.name", "user.email"] {
@@ -60,18 +64,58 @@ pub fn profile(project_dir: &Path) -> Profile {
     p
 }
 
-/// Copies the read-only SSH keys (ssh refuses keys it doesn't own) and wraps
-/// ssh so it uses the copied config and known_hosts.
+/// Where the host's `~/.ssh` is mounted, read-only.
+const HOST_SSH_DIR: &str = "/run/host-ssh";
+
+/// How the host's `~/.ssh` gets into the container. Normally it is mounted
+/// as it is. On a host enforcing SELinux the container can't read it, and
+/// relabelling it would change the label the host's own ssh relies on, so a
+/// copy is made in `$XDG_RUNTIME_DIR` (memory-backed, private to the user)
+/// and that copy is mounted with a label private to the container. `None`
+/// when no copy can be made.
+fn ssh_mount(ssh_dir: &Path, container: &str) -> Option<Mount> {
+    if !urithiru::selinux_enforcing() {
+        return Some(Mount::read_only(ssh_dir, HOST_SSH_DIR));
+    }
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let copy = Path::new(&runtime).join("syl").join("ssh").join(container);
+    copy_private_tree(ssh_dir, &copy).ok()?;
+    Some(Mount::read_only(copy, HOST_SSH_DIR).relabel(Relabel::Private))
+}
+
+/// Copy the regular files and directories under `src` to a fresh `dst`,
+/// readable only by the user. Sockets (ssh's control masters) and other
+/// special files are skipped; symlinks are followed.
+fn copy_private_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let _ = std::fs::remove_dir_all(dst);
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dst)?;
+    std::fs::set_permissions(dst, std::fs::Permissions::from_mode(0o700))?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let Ok(meta) = std::fs::metadata(entry.path()) else { continue };
+        let to = dst.join(entry.file_name());
+        if meta.is_dir() {
+            copy_private_tree(&entry.path(), &to)?;
+        } else if meta.is_file() {
+            std::fs::copy(entry.path(), &to)?;
+            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies the read-only SSH keys into the user's own `~/.ssh` (ssh refuses
+/// keys it doesn't own, and the mount keeps the host's owner), whichever
+/// user commands run as.
 const SSH_SETUP_CMD: &str = "bash -c '\
-    cp -rp /root/.ssh/. /tmp/.ssh/ 2>/dev/null || true \
-    && chown -R root:root /tmp/.ssh \
-    && chmod 700 /tmp/.ssh \
-    && find /tmp/.ssh -type f -exec chmod 600 {} \\; \
-    && find /tmp/.ssh -name \"*.pub\" -exec chmod 644 {} \\; \
-    && [ -f /tmp/.ssh/config ] || touch /tmp/.ssh/config \
-    && ssh-keyscan -H github.com >> /tmp/.ssh/known_hosts 2>/dev/null \
-    && printf \"#!/bin/sh\\nexec /usr/bin/ssh -F /tmp/.ssh/config -o UserKnownHostsFile=/tmp/.ssh/known_hosts \\\"\\$@\\\"\\n\" > /usr/local/bin/ssh \
-    && chmod +x /usr/local/bin/ssh\
+    mkdir -p \"$HOME/.ssh\" \
+    && cp -r /run/host-ssh/. \"$HOME/.ssh/\" 2>/dev/null; \
+    chmod 700 \"$HOME/.ssh\" \
+    && find \"$HOME/.ssh\" -type f -exec chmod 600 {} \\; \
+    && find \"$HOME/.ssh\" -name \"*.pub\" -exec chmod 644 {} \\; ; \
+    ssh-keyscan -H github.com >> \"$HOME/.ssh/known_hosts\" 2>/dev/null; \
+    true\
 '";
 
 /// Syl's tools, on top of Urithiru's base (which has git, curl,
@@ -86,12 +130,16 @@ const SETUP_TOOLS_CMD: &str = concat!(
     // yq, for this machine's architecture (amd64 or arm64)
     "wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_$(dpkg --print-architecture) && ",
     "chmod +x /usr/local/bin/yq && ",
-    // Rust toolchain via rustup
-    "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal && ",
+    // Rust toolchain via rustup, outside /root and writable by any user, so
+    // it works whether commands run as root or as the host user. The
+    // profile sets the same CARGO_HOME and RUSTUP_HOME for commands.
+    "export CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup && ",
+    "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain stable --profile minimal && ",
+    "chmod -R a+rwX /usr/local/cargo /usr/local/rustup && ",
     // Symlink into /usr/local/bin so non-login bash shells find cargo/rustc
-    "ln -sf /root/.cargo/bin/cargo /usr/local/bin/cargo && ",
-    "ln -sf /root/.cargo/bin/rustc /usr/local/bin/rustc && ",
-    "ln -sf /root/.cargo/bin/rustup /usr/local/bin/rustup && ",
+    "ln -sf /usr/local/cargo/bin/cargo /usr/local/bin/cargo && ",
+    "ln -sf /usr/local/cargo/bin/rustc /usr/local/bin/rustc && ",
+    "ln -sf /usr/local/cargo/bin/rustup /usr/local/bin/rustup && ",
     "rm -rf /var/lib/apt/lists/*"
 );
 
@@ -115,5 +163,36 @@ mod tests {
     fn yq_matches_the_machine() {
         assert!(SETUP_TOOLS_CMD.contains("yq_linux_$(dpkg --print-architecture)"));
         assert!(!SETUP_TOOLS_CMD.contains("amd64"));
+    }
+
+    #[test]
+    fn nothing_depends_on_running_as_root() {
+        assert!(!SETUP_TOOLS_CMD.contains("/root"), "tools must be usable by the host user");
+        assert!(!SSH_SETUP_CMD.contains("/root") && !SSH_SETUP_CMD.contains("/usr/local/bin"));
+        let p = profile(Path::new("/Users/me/code/a"));
+        assert!(p.env.contains(&"CARGO_HOME=/usr/local/cargo".to_string()));
+        assert!(p.mounts.iter().all(|m| !m.container.starts_with("/root")));
+    }
+
+    #[test]
+    fn the_ssh_copy_is_private_and_skips_sockets() {
+        use std::os::unix::fs::PermissionsExt;
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("id_ed25519"), "key").unwrap();
+        std::fs::create_dir(src.path().join("config.d")).unwrap();
+        std::fs::write(src.path().join("config.d/work"), "Host w").unwrap();
+        let _sock = std::os::unix::net::UnixListener::bind(src.path().join("cm-socket")).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let dst = out.path().join("copy");
+        std::fs::create_dir(&dst).unwrap();
+        std::fs::write(dst.join("stale"), "old").unwrap();
+        copy_private_tree(src.path(), &dst).unwrap();
+        assert_eq!(std::fs::read_to_string(dst.join("id_ed25519")).unwrap(), "key");
+        assert_eq!(std::fs::read_to_string(dst.join("config.d/work")).unwrap(), "Host w");
+        assert!(!dst.join("cm-socket").exists());
+        assert!(!dst.join("stale").exists(), "a fresh copy each time");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dst), 0o700);
+        assert_eq!(mode(&dst.join("id_ed25519")), 0o600);
     }
 }
