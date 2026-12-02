@@ -32,9 +32,8 @@ pub async fn run_bash(
             let mut text = process_tool_output_spilled(&out.error_text(), spill, call_id);
             // A build that ran out of memory fails like any other (cargo
             // says `signal: 9, SIGKILL`), so say what happened.
-            let killed = container.new_oom_kills().await;
-            if killed > 0 {
-                text.push_str(&oom_note(killed, &container.resources()));
+            if out.oom_kills > 0 {
+                text.push_str(&oom_note(out.oom_kills, &container.resources()));
             }
             (text, true)
         }
