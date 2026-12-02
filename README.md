@@ -91,6 +91,8 @@ cpus = "2"
 # engine = "docker"   # podman, docker or auto (default: whichever is running)
 # user = "host"       # auto (default: you on rootful Docker on Linux, else root), root or host
 # packages = ["libpq-dev", "protobuf-compiler"]   # Debian packages, one image layer
+#   (a urithiru.toml at the project root, `packages = [...]`, is read too:
+#   it's the harness-neutral place other tools use)
 
 # MCP servers (optional; tools appear as <name>__<tool>). Stdio servers run in
 # the container. `host = true` and remote `url` servers are only honoured in
