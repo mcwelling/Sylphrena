@@ -64,6 +64,10 @@ impl Mode {
 /// in plan mode.
 pub const EDITING_TOOLS: &[&str] = &["edit_file", "write_file", "workflow_write", "workflow_delete"];
 
+/// Other tools plan mode refuses: they change the container itself
+/// (`env_add` installs into it), which nothing puts back after the turn.
+pub const PLAN_DENIED_TOOLS: &[&str] = &["env_add"];
+
 /// Commands plan mode refuses outright: they change the user's git
 /// repository (which snapshots don't cover), delete ignored files, or
 /// reach outside. Anything else `run_bash` changes in the workspace is put
@@ -125,7 +129,7 @@ impl Policy {
     pub fn with_mode(&self, mode: Mode) -> Policy {
         let mut rules = self.rules.clone();
         if mode == Mode::Plan {
-            for tool in EDITING_TOOLS {
+            for tool in EDITING_TOOLS.iter().chain(PLAN_DENIED_TOOLS) {
                 rules.push(Rule { tool: tool.to_string(), pattern: any(), action: Action::Deny });
             }
             for pattern in PLAN_DENIED_COMMANDS {
@@ -227,7 +231,8 @@ pub fn subjects(tool: &str, input: &serde_json::Value) -> Vec<String> {
         "dispatch_agent" => vec![s("source")],
         "fetch" => vec![s("url")],
         "memory_read" | "memory_write" => vec![s("key")],
-        "workflow_write" | "workflow_delete" | "skill" => vec![s("name")],
+        "workflow_write" | "workflow_delete" | "skill" | "env_add" => vec![s("name")],
+        "env_show" => vec![String::new()],
         // MCP tools: their arguments, as compact JSON.
         _ => vec![if input.is_null() { String::new() } else { input.to_string() }],
     }
@@ -697,5 +702,18 @@ mod tests {
         let rules = load_approvals(&path).unwrap();
         assert_eq!(rules, [rule("run_bash", "git push origin main", Action::Allow)]);
         assert!(save_approval(&path, "run_bash", "rm *").is_err());
+    }
+
+    #[test]
+    fn plan_mode_refuses_env_add_but_not_env_show() {
+        let p = Policy::default().with_mode(Mode::Plan);
+        let add = serde_json::json!({"name": "protoc"});
+        assert_eq!(p.decide("env_add", &add).action, Action::Deny);
+        assert_eq!(p.decide("env_show", &serde_json::json!({})).action, Action::Allow);
+        assert_eq!(Policy::default().decide("env_add", &add).action, Action::Allow);
+        // Rules match the name.
+        let ask = Policy::new(vec![Rule { tool: "env_add".into(), pattern: "terraform".into(), action: Action::Ask }]);
+        assert_eq!(ask.decide("env_add", &serde_json::json!({"name": "terraform"})).action, Action::Ask);
+        assert_eq!(ask.decide("env_add", &add).action, Action::Allow);
     }
 }

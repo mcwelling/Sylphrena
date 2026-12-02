@@ -17,6 +17,8 @@ pub fn fake_podman(dir: &Path) -> std::path::PathBuf {
     std::fs::write(
         &fake,
         r#"#!/bin/sh
+# Stand-ins a test put beside this script (a fake mise) come first.
+PATH="$(dirname "$0"):$PATH"
 case "$1" in
   exec)
     shift

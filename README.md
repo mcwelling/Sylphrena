@@ -160,6 +160,8 @@ Claude has these built-in tools, all running inside the container:
 | `task` | Start a subagent in a fresh context: `explore` (read-only search), `general`, `fetch`, or your own. Several run in parallel |
 | `dispatch_agent` | Fetch a URL and process it with the `fetch` subagent (Haiku) |
 | `show_image` | Render an image in the terminal |
+| `env_show` | What the container has: image, packages, runtimes, tools added this session |
+| `env_add` | Install a missing tool (from mise's registry) or Debian package into the container now, and propose the change to `mise.toml` or `urithiru.toml` that would keep it. Syl shows you the diff; your files aren't changed |
 
 Read-only calls (`read_file`, `grep`, `glob`, `ls`, `memory_read`) made together run in parallel.
 
