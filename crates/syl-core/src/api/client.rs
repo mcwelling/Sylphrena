@@ -792,6 +792,23 @@ pub fn syl_tools() -> serde_json::Value {
                 },
                 "required": ["path"]
             }
+        },
+        {
+            "name": "env_show",
+            "description": "Show the container's environment: its image, Debian packages, the runtimes the project declares (and which are missing), tools added this session, and its devcontainer.json. Read-only.",
+            "input_schema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "env_add",
+            "description": "Install a missing tool or Debian package into the container, right now: for example protoc, jq, terraform, or libpq-dev. Use this instead of installing it yourself with apt, curl or a script when a command fails for want of a tool or library. A tool from mise's registry arrives in seconds; anything else is installed with apt. It returns a diff to mise.toml or urithiru.toml that would make it permanent: show it to the user and let them decide whether to apply it; don't apply it yourself unless they ask.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "The tool (as mise names it) or Debian package."},
+                    "kind": {"type": "string", "enum": ["auto", "tool", "package"], "description": "auto (the default) prefers a tool from mise's registry and falls back to a Debian package."}
+                },
+                "required": ["name"]
+            }
         }
     ])
 }
