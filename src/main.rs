@@ -124,9 +124,8 @@ async fn main() -> anyhow::Result<()> {
 
     // 7. Container lifecycle
     let container = Arc::new(syl_rs::headless::container_for(&project_dir, &config));
-    if cli.fresh {
-        container.remove(false);
-    }
+    // A fresh start removes the container itself, and refuses while another
+    // session (another Syl, or Bondsmith) is using it.
     container.start_or_resume(config.fresh, &|msg| println!("{msg}"))?;
 
     // 9. Enter raw mode
@@ -244,9 +243,13 @@ async fn main() -> anyhow::Result<()> {
         let _ = out.flush();
     }
 
-    // 16. Remove the agent container on clean exit
-    println!("[Syl] Cleaning up container...");
-    container.remove(false);
+    // 16. Remove the agent container on clean exit, unless another session
+    // on this project (another Syl, or Bondsmith) is still using it.
+    match container.remove_if_unused() {
+        Ok(true) => println!("[Syl] Cleaned up the container."),
+        Ok(false) => println!("[Syl] Another session is using the container; leaving it running."),
+        Err(e) => println!("[Syl] Couldn't clean up the container: {e}"),
+    }
 
     result
 }
