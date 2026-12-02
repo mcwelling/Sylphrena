@@ -258,7 +258,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1207,7 +1207,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1486,6 +1486,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "syl-container"
 version = "0.1.0"
 dependencies = [
+ "tempfile",
  "urithiru",
 ]
 
@@ -1594,7 +1595,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1939,7 +1940,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 [[package]]
 name = "urithiru"
 version = "0.1.0"
-source = "git+https://github.com/mcwelling/urithiru#9edbf3592e493cd38a754c075c49b6d6cb8d6e8c"
+source = "git+https://github.com/mcwelling/urithiru#7c420f1a7521a3501abc6defc8f5114a2ca4b2ae"
 dependencies = [
  "anyhow",
  "hex",
