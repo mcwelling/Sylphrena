@@ -441,6 +441,7 @@ footer { margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--border
     <li>Later: <code>syl serve</code> with ACP over WebSocket and a shared-secret header, as <code>goose serve</code> does, for a Bondsmith instance on another machine.</li>
   </ul>
   <div class="done"><b>Done when:</b> Zed can drive Syl as an external agent, including approvals and cancel.</div>
+  <div class="done"><b>Checked 5 December 2026:</b> in Zed, Syl (configured as a custom agent server running <code>syl acp</code>) ran a command after an approval, stopped a running <code>sleep 60</code> on Stop with nothing left in the container, and answered the next prompt. A scripted client sending Zed’s capabilities also passed: a rejected approval, a cancel while an approval was showing (answered in 1.5 s), a cancel during a command (0.2 s), and <code>session/close</code> then <code>session/load</code> replaying the history.</div>
 </section>
 
 <section class="phase" id="phase-5">
