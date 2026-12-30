@@ -9,7 +9,6 @@ use syl_core::api::compaction::build_compacted_messages;
 use syl_core::api::sse::StreamHandler;
 use syl_core::api::types::{ContentBlock, Message, MessageContent, StopReason};
 use syl_core::system_prompt::build_system_blocks;
-use syl_core::tools::memory::{load_all_memories, memory_read, memory_write};
 use syl_core::tools::workflow::{
     list_workflows, load_workflow, parse_workflow, workflow_delete, workflow_write,
 };
@@ -92,41 +91,7 @@ fn test_build_compacted_messages_nil_summary() {
     assert_eq!(result, keep);
 }
 
-// ============================================================
-// 4. Memory (file I/O with temp directory)
-// ============================================================
-
-#[test]
-fn test_memory_write_and_read() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-
-    let r = memory_write(dir, "test-topic", "Some notes here");
-    assert!(r.contains("Remembered"));
-    assert!(r.contains("test-topic"));
-
-    assert_eq!(memory_read(dir, "test-topic"), "Some notes here");
-    assert!(memory_read(dir, "nope").contains("No memory found"));
-
-    memory_write(dir, "another", "More notes");
-    let all = memory_read(dir, "");
-    assert!(all.contains("test-topic"));
-    assert!(all.contains("another"));
-    assert!(all.contains("Some notes here"));
-    assert!(all.contains("More notes"));
-
-    let all2 = load_all_memories(dir).unwrap();
-    assert!(all2.contains("test-topic"));
-    assert!(all2.contains("another"));
-}
-
-#[test]
-fn test_memory_read_empty_dir() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    assert_eq!(memory_read(dir, ""), "No memories stored yet.");
-    assert!(load_all_memories(dir).is_none());
-}
+// 4. Memory: see memory.rs.
 
 // 5. Session persistence: see session_log.rs.
 
@@ -241,8 +206,7 @@ fn test_workflow_write_and_delete() {
 
 #[test]
 fn test_build_system_blocks_structure() {
-    let tmp = tempfile::tempdir().unwrap();
-    let blocks = build_system_blocks("### WORKSPACE\nFiles: syl.bb", tmp.path(), None);
+    let blocks = build_system_blocks("### WORKSPACE\nFiles: syl.bb", "", None);
     assert_eq!(blocks.len(), 1);
     if let ContentBlock::Text {
         text,
@@ -256,23 +220,6 @@ fn test_build_system_blocks_structure() {
         );
         assert!(text.contains("WORKSPACE"));
         assert_eq!(cache_control.as_ref().unwrap().kind, "ephemeral");
-    } else {
-        panic!("expected Text block");
-    }
-}
-
-#[test]
-fn test_build_system_blocks_includes_memories() {
-    let tmp = tempfile::tempdir().unwrap();
-    memory_write(tmp.path(), "test-key", "Test memory content");
-    let blocks = build_system_blocks("workspace ctx", tmp.path(), None);
-    if let ContentBlock::Text { text, .. } = &blocks[0] {
-        assert!(
-            text.contains("PERSISTENT MEMORIES"),
-            "text missing PERSISTENT MEMORIES: {}",
-            &text[..200.min(text.len())]
-        );
-        assert!(text.contains("Test memory content"));
     } else {
         panic!("expected Text block");
     }

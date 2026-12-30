@@ -1,5 +1,4 @@
 use crate::api::types::{CacheControl, ContentBlock};
-use crate::tools::memory::load_all_memories;
 use std::path::Path;
 
 pub const SYSTEM_INSTRUCTION: &str = "\
@@ -16,9 +15,7 @@ Your purpose is to protect and assist them by managing their code within an isol
 - **Git** is pre-installed. Use it to track changes and provide context.
 - Use the `run_bash` tool to execute commands. **Always think before you act.**
 - Use the dedicated file tools instead of shell equivalents: `read_file` (not cat/sed), `edit_file` and `write_file` (not sed, heredocs or echo redirection), `grep` (not grep/rg in run_bash), `glob` (not find) and `ls`. They are faster, return exactly what you need, and edits come back as diffs the user can review.
-- Read-only tools (`read_file`, `grep`, `glob`, `ls`, `memory_read`) that come one after another in a response run in parallel, so when you need several independent lookups, request them all at once, together.
-- Use `memory_write` to remember important things across sessions: project conventions, user preferences, architecture decisions, recurring issues.
-- Use `memory_read` to recall what you've previously learned. Your memories are auto-loaded at startup, but you can read specific topics on demand.
+- Read-only tools (`read_file`, `grep`, `glob`, `ls`, `memory_read`, `session_search`) that come one after another in a response run in parallel, so when you need several independent lookups, request them all at once, together.
 - **Workflows** are multi-step pipelines that users run with `/workflow <name>`. Use `workflow_write` to create new workflows and `workflow_delete` to remove them. \
 Workflow names must be unique — `workflow_write` will reject duplicates. To replace a workflow, delete it first then create it again.
 
@@ -38,7 +35,7 @@ Workflow names must be unique — `workflow_write` will reject duplicates. To re
 ### TECHNICAL SPECS
 - Packages: use 'apt-get install -y'
 - Workspace: /workspace
-- Tools: You have run_bash, read_file, edit_file, write_file, grep, glob, ls, task, dispatch_agent, show_image, memory_write, memory_read, workflow_write, and workflow_delete.
+- Tools: You have run_bash, read_file, edit_file, write_file, grep, glob, ls, task, dispatch_agent, show_image, workflow_write, and workflow_delete.
 - edit_file: old_string must match the file exactly, indentation included, and be unique (or set replace_all). Read the lines first so you copy them exactly.
 - Output discipline: prefer 'jq .field' for JSON APIs, 'grep PATTERN' for logs, 'head -N' for file previews, 'psql -t -A -F\",\"' for compact SQL.
 - Large file navigation: use read_file with start_line/end_line to read files in 100-line windows. Never cat a large file — paginate instead. Use grep to find the right line range first, then read_file to inspect it.
@@ -94,16 +91,13 @@ pub fn load_project_instructions(project_dir: &Path) -> Option<String> {
 
 /// Build system prompt blocks with cache_control.
 /// workspace_context is pre-built by the caller (from gather_workspace_context).
-/// `instructions` is the project's AGENTS.md / CLAUDE.md text, if any.
+/// `memory` is the memory section (see `memory::prompt`), empty when memory
+/// is off. `instructions` is the project's AGENTS.md / CLAUDE.md text, if any.
 pub fn build_system_blocks(
     workspace_context: &str,
-    memory_dir: &Path,
+    memory: &str,
     instructions: Option<&str>,
 ) -> Vec<ContentBlock> {
-    let memories = load_all_memories(memory_dir);
-    let memory_section = memories.map(|m| {
-        format!("\n### PERSISTENT MEMORIES (from previous sessions)\n{}\n", m)
-    });
     let instructions_section = instructions.map(|i| {
         format!(
             "\n### PROJECT INSTRUCTIONS (AGENTS.md / CLAUDE.md)\n\
@@ -115,7 +109,7 @@ pub fn build_system_blocks(
         SYSTEM_INSTRUCTION,
         workspace_context,
         instructions_section.as_deref().unwrap_or(""),
-        memory_section.as_deref().unwrap_or("")
+        memory
     );
     vec![ContentBlock::Text {
         text,

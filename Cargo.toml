@@ -28,6 +28,7 @@ tempfile = "3"
 wiremock = "0.6"
 similar = "2"
 base64 = "0.22"
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 # The TUI client: the `syl` binary.
 [package]
@@ -46,7 +47,9 @@ path = "src/main.rs"
 [dependencies]
 syl-core.workspace = true
 syl-container.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tokio.workspace = true

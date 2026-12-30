@@ -8,8 +8,9 @@
 //! The loop owns the session log (see `session`): every prompt, assistant
 //! turn and tool result is appended and fsynced as it happens, and the
 //! history sent to the model is derived from the log.
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use syl_container::Container;
@@ -24,6 +25,8 @@ use crate::control::{Pending, PermissionAnswer, Review};
 pub use crate::permissions::Mode;
 use crate::permissions::{Action, Policy};
 use crate::config::AppConfig;
+use crate::memory::tools::MemoryCall;
+use crate::memory::MemoryStore;
 use crate::model::{ModelAdapter, ModelRequest};
 use crate::session::{EntryKind, PromptBlock, SessionInfo, SessionLog};
 use crate::shared::SharedState;
@@ -161,7 +164,6 @@ pub enum AgentCommand {
 #[derive(Debug, Clone)]
 pub struct SessionPaths {
     pub project_dir: PathBuf,
-    pub memory_dir: PathBuf,
     pub workflow_dir: PathBuf,
     /// Session logs. None keeps sessions in memory only.
     pub sessions_dir: Option<PathBuf>,
@@ -181,7 +183,6 @@ impl SessionPaths {
         let project_dir = project_dir.into();
         let syl_dir = project_dir.join(".syl");
         SessionPaths {
-            memory_dir: syl_dir.join("memory"),
             workflow_dir: syl_dir.join("workflows"),
             sessions_dir: Some(syl_dir.join("sessions")),
             spill: Some(SpillDir {
@@ -267,6 +268,59 @@ struct ContextState {
     /// turns (a dispatch_agent retry is a second turn on the same budget).
     sub_requests: u32,
     sub_spent: u64,
+}
+
+fn memory_store(agent: &Agent) -> MemoryStore {
+    MemoryStore::new(&agent.paths.project_dir, agent.config.user_dir.as_deref())
+}
+
+fn memory_on(agent: &Agent) -> bool {
+    agent.config.memory && agent.state.memory_on.load(Ordering::Relaxed)
+}
+
+/// Before a prompt: tell the model about memories that were changed since
+/// the conversation last saw them (by another session, or by the user).
+fn note_memory_changes(agent: &Agent, session: &mut SessionLog, ctx: &mut ContextState, events: &Events) {
+    // Until its first reply a conversation's prompt is built afresh.
+    if !memory_on(agent) || session.history().system.is_none() || !has_reply(session) {
+        return;
+    }
+    let store = memory_store(agent);
+    let now = store.approved();
+    let versions = crate::memory::prompt::versions(&now);
+    let seen = session.history().memory_seen.clone();
+    if seen.as_ref() == Some(&versions) {
+        return;
+    }
+    // A log from before versions were recorded has nothing to compare with.
+    if let Some(text) = seen.as_ref().and_then(|old| crate::memory::prompt::change_note(&store, old, &now)) {
+        record(agent, session, ctx, events, EntryKind::Note { text });
+    }
+    record_memory_seen(agent, session, ctx, events, versions);
+}
+
+/// Log the difference between what the conversation has seen and `now`.
+fn record_memory_seen(
+    agent: &Agent,
+    session: &mut SessionLog,
+    ctx: &mut ContextState,
+    events: &Events,
+    now: BTreeMap<String, String>,
+) {
+    let old = session.history().memory_seen.clone();
+    let before = old.clone().unwrap_or_default();
+    let mut versions: BTreeMap<String, Option<String>> =
+        before.keys().filter(|id| !now.contains_key(*id)).map(|id| (id.clone(), None)).collect();
+    versions.extend(now.into_iter().filter(|(id, h)| before.get(id) != Some(h)).map(|(id, h)| (id, Some(h))));
+    if !versions.is_empty() || old.is_none() {
+        record(agent, session, ctx, events, EntryKind::MemorySeen { versions });
+    }
+}
+
+/// Whether the model has answered in this conversation (compaction can
+/// leave a history without a reply, so the whole log is what counts).
+fn has_reply(session: &SessionLog) -> bool {
+    session.entries().iter().any(|e| matches!(&e.kind, EntryKind::Message { message } if message.role == "assistant"))
 }
 
 fn open_session(dir: Option<&std::path::Path>, id: &str) -> anyhow::Result<SessionLog> {
@@ -392,6 +446,7 @@ async fn run(agent: Agent, mut commands: mpsc::UnboundedReceiver<AgentCommand>, 
         };
 
         emit(AgentEvent::TurnStarted);
+        note_memory_changes(&agent, &mut session, &mut ctx, &events);
         record(&agent, &mut session, &mut ctx, &events, EntryKind::Message { message: prompt });
         let steer: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -474,6 +529,8 @@ async fn run(agent: Agent, mut commands: mpsc::UnboundedReceiver<AgentCommand>, 
 
 /// Make `session` the one the shared state shows.
 fn adopt(agent: &Agent, session: &SessionLog) {
+    agent.state.memory_seen.lock().unwrap().clear();
+    agent.state.memory_offered.store(memory_on(agent), Ordering::Relaxed);
     *agent.state.messages.lock().unwrap() = session.messages().to_vec();
     *agent.state.extra_tools.lock().unwrap() = Arc::new(session.history().tools.clone().unwrap_or_default());
     *agent.state.system_prompt.lock().unwrap() = session
@@ -531,9 +588,7 @@ fn system_prompt(
 ) -> Vec<SystemBlock> {
     // Fresh until the first assistant turn is logged (compaction can leave
     // a history with none, but the conversation isn't new).
-    let fresh_conversation = !session.entries().iter().any(|e| {
-        matches!(&e.kind, EntryKind::Message { message } if message.role == "assistant")
-    });
+    let fresh_conversation = !has_reply(session);
     let current = agent.state.system_prompt.lock().unwrap().clone();
     if let (false, Some(blocks)) = (fresh_conversation, current) {
         return blocks;
@@ -574,7 +629,21 @@ fn system_prompt(
             .unwrap_or_default();
         vec![SystemBlock::cached(format!("{}\n\n{workspace}{instructions}", crate::agents::system_text(def)))]
     } else {
-        build_system_blocks(&workspace, &agent.paths.memory_dir, instructions.as_deref())
+        let memory = if agent.config.memory && agent.state.memory_offered.load(Ordering::Relaxed) {
+            let section = crate::memory::prompt::build(&memory_store(agent));
+            if session.history().memory_seen.as_ref() != Some(&section.versions) {
+                // Once per change, not on every request before the first reply.
+                for n in &section.notices {
+                    let _ = events.send(AgentEvent::Notice { message: n.clone() });
+                }
+            }
+            agent.state.memory_seen.lock().unwrap().extend(section.shown);
+            record_memory_seen(agent, session, ctx, events, section.versions);
+            section.text
+        } else {
+            String::new()
+        };
+        build_system_blocks(&workspace, &memory, instructions.as_deref())
         .into_iter()
         .filter_map(|b| match b {
             ContentBlock::Text { text, cache_control } => Some(if cache_control.is_some() {
@@ -690,6 +759,8 @@ struct TurnShared {
     /// Subagents started by this turn's calls: (call id, agent, session),
     /// for the log.
     started: std::sync::Mutex<Vec<(String, String, String)>>,
+    /// Sessions of those that read web or MCP content.
+    outside: std::sync::Mutex<Vec<String>>,
 }
 
 /// The channels of the turn a call runs in: a subagent's events and
@@ -743,6 +814,7 @@ async fn turn_body(
             c.model = model;
         }
         c.conversation = Some(session.id().to_string());
+        c.memory = c.memory && agent.state.memory_offered.load(Ordering::Relaxed);
         c
     };
     // Started on the first turn. Cancelling leaves it unstarted, so the next
@@ -977,11 +1049,29 @@ async fn turn_body(
             Err(e) => emit(AgentEvent::Notice { message: format!("[Syl] Container recovery failed: {e}") }),
         }
 
+        let memories = memory_store(agent);
+        let session_id = session.id().to_string();
+        // Content earlier calls brought in; a call made alongside one that
+        // brings it was written before the model saw it.
+        let outside = crate::session::outside_content(session.entries()).or_else(|| agent.config.outside_content.clone());
+        // A subagent's own log is under `<sessions>/agents/<parent>/`.
+        let main_sessions = match (&agent.paths.sessions_dir, &agent.config.subagent) {
+            (Some(d), Some(_)) => d.parent().and_then(|p| p.parent()).map(PathBuf::from),
+            (d, _) => d.clone(),
+        };
         let tool_ctx = ToolContext {
             config: &config,
             model: agent.model.as_ref(),
             container: &agent.container,
-            memory_dir: &agent.paths.memory_dir,
+            memory: MemoryCall {
+                store: &memories,
+                seen: &agent.state.memory_seen,
+                session_id: &session_id,
+                outside: outside.as_deref(),
+            },
+            sessions_dir: main_sessions.as_deref(),
+            user_dir: agent.config.user_dir.as_deref(),
+            compacted: session.entries().iter().any(|e| matches!(e.kind, EntryKind::Compaction { .. })),
             workflow_dir: &agent.paths.workflow_dir,
             spill: spill.as_ref(),
             project_dir: &agent.paths.project_dir,
@@ -1017,7 +1107,7 @@ async fn turn_body(
             // Permissions first, one call at a time (asking is sequential).
             let mut results: Vec<Option<(String, bool)>> = vec![None; group.len()];
             for (k, (id, name, input)) in group.iter().enumerate() {
-                let gate = Gate { agent, config: &config, pending, mode, cancel: &cancel, plan_denied: &plan_denied, ask_lock: &parent.shared.ask_lock };
+                let gate = Gate { agent, config: &config, pending, mode, cancel: &cancel, plan_denied: &plan_denied, ask_lock: &parent.shared.ask_lock, outside: outside.as_deref() };
                 if let Err(denied) = gate.authorize(session, ctx, events, &mut approvals, id, name, input).await {
                     results[k] = Some((denied, true));
                 }
@@ -1048,15 +1138,17 @@ async fn turn_body(
             let user_prompt = config.user_task.clone().unwrap_or_else(|| {
                 crate::session::user_prompts(session.entries()).last().map(|p| p.text.clone()).unwrap_or_default()
             });
-            let call = CallCtx { parent, model: &config.model, session_id: session.id(), slots: &slots, user_prompt: &user_prompt };
+            let call = CallCtx { parent, model: &config.model, session_id: session.id(), slots: &slots, user_prompt: &user_prompt, outside: outside.as_deref() };
             let outputs = futures_util::future::join_all(runnable.iter().map(|&k| {
                 let (id, name, input) = &group[k];
                 execute_call(agent, &tool_ctx, mode, &call, id, name, input, cancel.clone())
             }))
             .await;
             let started = std::mem::take(&mut *parent.shared.started.lock().unwrap());
+            let read_outside = std::mem::take(&mut *parent.shared.outside.lock().unwrap());
             for (tool_use_id, agent_name, child) in started {
-                record(agent, session, ctx, events, EntryKind::Subagent { tool_use_id, agent: agent_name, session: child });
+                let outside = read_outside.contains(&child);
+                record(agent, session, ctx, events, EntryKind::Subagent { tool_use_id, agent: agent_name, session: child, outside });
             }
             for (k, (output, is_error, put_back)) in runnable.into_iter().zip(outputs) {
                 if let Some((commit, safety)) = put_back {
@@ -1083,6 +1175,14 @@ async fn turn_body(
                     content: output,
                     is_error,
                 });
+                // The model knows about its own change; others' stay news.
+                if !is_error && agent.config.subagent.is_none() && crate::memory::WRITES.contains(&name.as_str()) {
+                    let scope = input["scope"].as_str().and_then(crate::memory::Scope::parse).unwrap_or(crate::memory::Scope::Project);
+                    let key = input["key"].as_str().unwrap_or("").trim();
+                    let now = memories.find(scope, key);
+                    let id = now.as_ref().map_or_else(|| crate::memory::store::id_of(scope, key), |m| m.id());
+                    record(agent, session, ctx, events, EntryKind::MemorySeen { versions: [(id, now.map(|m| m.hash))].into() });
+                }
             }
         }
 
@@ -1157,7 +1257,7 @@ const CHANGES_FILES: &[&str] = &["run_bash", "env_check", "edit_file", "write_fi
 fn mode_note(mode: Mode) -> &'static str {
     match mode {
         Mode::Plan => {
-            "[Syl is now in plan mode: edit_file and write_file are turned off, and anything run_bash \
+            "[Syl is now in plan mode: edit_file, write_file and memory changes are turned off, and anything run_bash \
              changes in the workspace is put back. Investigate, then propose a plan; the user will \
              switch to build mode to carry it out.]"
         }
@@ -1281,6 +1381,8 @@ struct CallCtx<'a> {
     slots: &'a tokio::sync::Semaphore,
     /// The user's latest request, for a subagent's reviewer.
     user_prompt: &'a str,
+    /// The tool that brought outside content into the session, if any.
+    outside: Option<&'a str>,
 }
 
 /// Whether a `task` call's agent can change the workspace.
@@ -1417,6 +1519,8 @@ async fn run_subagent(
     }
     config.subagent = Some(Arc::new(def));
     config.user_task = Some(call.user_prompt.to_string());
+    config.outside_content = call.outside.map(str::to_string);
+    config.memory = memory_on(agent);
     let state = SharedState::new();
     *state.current_model.lock().unwrap() = model.clone();
     // Snapshots stay on: plan mode needs them to put changes back. The
@@ -1484,7 +1588,7 @@ async fn run_subagent(
     };
     let steer = std::sync::Mutex::new(Vec::new());
     // Its own list of started subagents (it can't start any), the parent's lock.
-    let child_shared = TurnShared { ask_lock: parent.shared.ask_lock.clone(), started: Default::default() };
+    let child_shared = TurnShared { ask_lock: parent.shared.ask_lock.clone(), ..Default::default() };
     let child_parent = Parent { events: &tx, pending: parent.pending, mcp_cell: parent.mcp_cell, shared: &child_shared };
     let mut next = Some(Message::user_text(prompt));
     let mut retried = false;
@@ -1499,6 +1603,9 @@ async fn run_subagent(
             }
         };
         drop(turn);
+        if crate::session::outside_content(session.entries()).is_some() {
+            parent.shared.outside.lock().unwrap().push(child_id.clone());
+        }
         while let Ok(e) = rx.try_recv() {
             forward(e, &mut error);
         }
@@ -1811,6 +1918,8 @@ async fn guarded_hook<F: std::future::Future<Output = crate::hooks::HookOutcome>
 
 /// Decides whether a tool call may run.
 struct Gate<'a> {
+    /// The tool that brought outside content into the session, if any.
+    outside: Option<&'a str>,
     /// In plan mode, MCP tools that don't say they only read.
     plan_denied: &'a [String],
     /// Held while the user is asked (see `TurnShared::ask_lock`).
@@ -1841,11 +1950,21 @@ impl Gate<'_> {
         if !self.config.tool_allowed(name) {
             return Err(format!("[Tool error: `{name}` isn't one of this agent's tools]"));
         }
+        if crate::memory::TOOLS.contains(&name) && !memory_on(self.agent) {
+            return Err("[Tool error: the user turned memory off]".to_string());
+        }
         let policy = Policy::new(self.config.permissions.clone())
             .with_approvals(approvals.clone())
             .with_mode(self.mode)
             .deny_tools(self.plan_denied);
-        let decision = policy.decide(name, input);
+        let mut decision = policy.decide(name, input);
+        // Some memory changes always go to the user themselves: no rule,
+        // saved answer or reviewer stands in for them.
+        let must_ask = crate::memory::must_ask(name, input, self.outside, memory_store(self.agent).is_home()).filter(|_| decision.action != Action::Deny);
+        if must_ask.is_some() {
+            decision.action = Action::Ask;
+            decision.asks = vec![input["key"].as_str().unwrap_or("").to_string()];
+        }
         // What the user is asked about: every part that needs it.
         let asked = decision.asks.join("  ·  ");
         let log = |session: &mut SessionLog, ctx: &mut ContextState, allowed: bool, by: &str| {
@@ -1862,7 +1981,7 @@ impl Gate<'_> {
             Action::Deny => {
                 log(session, ctx, false, "rule");
                 if self.mode == Mode::Plan && crate::permissions::EDITING_TOOLS.contains(&name) {
-                    Err("[Plan mode: file edits are turned off. Describe the change instead; the user can \
+                    Err("[Plan mode: changes to files and memories are turned off. Describe the change instead; the user can \
                          switch to build mode to make it.]"
                         .to_string())
                 } else {
@@ -1873,8 +1992,8 @@ impl Gate<'_> {
                 }
             }
             Action::Ask => {
-                let mut note = None;
-                if let Some(reviewer) = &self.config.reviewer {
+                let mut note = must_ask.as_ref().map(|why| format!("{why} Asked every time."));
+                if let Some(reviewer) = self.config.reviewer.as_ref().filter(|_| must_ask.is_none()) {
                     // A subagent's prompt was written by the model: the reviewer
                     // judges against what the user asked for.
                     let task = self.config.user_task.clone().unwrap_or_else(|| {
@@ -1920,6 +2039,8 @@ impl Gate<'_> {
                 if let Some(Ok(fresh)) = self.agent.paths.approvals.as_deref().map(crate::permissions::load_approvals) {
                     if fresh != *approvals {
                         *approvals = fresh;
+                    }
+                    if must_ask.is_none() {
                         let again = Policy::new(self.config.permissions.clone())
                             .with_approvals(approvals.clone())
                             .with_mode(self.mode)
@@ -1947,6 +2068,13 @@ impl Gate<'_> {
                 match answer {
                     Some(PermissionAnswer::Once) => {
                         log(session, ctx, true, "user");
+                        Ok(())
+                    }
+                    Some(PermissionAnswer::Always) if must_ask.is_some() => {
+                        log(session, ctx, true, "user");
+                        let _ = events.send(AgentEvent::Notice {
+                            message: "[Syl] Allowed once: this kind of memory change is asked about every time.".to_string(),
+                        });
                         Ok(())
                     }
                     Some(PermissionAnswer::Always) => {

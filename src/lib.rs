@@ -3,3 +3,5 @@
 pub mod slash;
 pub mod tui;
 pub mod headless;
+pub mod memory_cmd;
+pub mod memory_eval;
