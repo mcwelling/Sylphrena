@@ -45,7 +45,7 @@ impl Sandbox {
         .await;
         ensure!(
             !failed && out.trim() == syl_container::WORKDIR,
-            "Unexpected Podman result: {out}"
+            "Unexpected Podman working directory"
         );
         Ok(out.trim().to_owned())
     }
@@ -73,9 +73,26 @@ impl Session<'_> {
             response.status() != 429,
             "ChatGPT usage or rate limit reached. Check plan usage before retrying."
         );
-        let mut events = response.error_for_status()?.bytes_stream().eventsource();
+        if !response.status().is_success() {
+            let status = response.status();
+            let error = response.json::<Value>().await.unwrap_or_default();
+            anyhow::bail!(
+                "ChatGPT {status}: {}",
+                error["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Request rejected")
+                    .escape_default()
+            )
+        }
+        let mut events = response.bytes_stream().eventsource();
         while let Some(event) = events.next().await {
             let event = event?;
+            if event.data.trim().is_empty() {
+                continue;
+            }
+            if event.data.trim() == "[DONE]" {
+                break;
+            }
             let data: Value = serde_json::from_str(&event.data)?;
             match data["type"].as_str() {
                 Some("response.output_text.delta") => {
@@ -88,7 +105,15 @@ impl Session<'_> {
                         .context("Missing completed output")
                 }
                 Some("error" | "response.failed" | "response.incomplete") => {
-                    anyhow::bail!("ChatGPT stream failed or incomplete ({})", data["type"])
+                    anyhow::bail!(
+                        "ChatGPT stream failed or incomplete ({}): {}",
+                        data["type"],
+                        data["response"]["error"]["message"]
+                            .as_str()
+                            .or_else(|| data["error"]["message"].as_str())
+                            .unwrap_or("no details")
+                            .escape_default()
+                    )
                 }
                 _ => {}
             }
@@ -117,7 +142,7 @@ impl Session<'_> {
             .filter(|m| m["visibility"] == "list")
             .find_map(|m| m["slug"].as_str())
             .context("No visible ChatGPT models")?;
-        eprintln!("ChatGPT model: {model}");
+        eprintln!("ChatGPT model: {}", model.escape_default());
         let mut input = vec![
             json!({"role":"user","content":"Call syl.sandbox_pwd exactly once. Then report the returned directory in one sentence."}),
         ];
@@ -180,12 +205,18 @@ fn validate_call(output: &[Value]) -> Result<String> {
 }
 
 pub async fn run() -> Result<()> {
-    let sandbox = tokio::task::spawn_blocking(Sandbox::start).await??;
+    tokio::select! {
+        result=run_inner()=>result,
+        _=tokio::signal::ctrl_c()=>anyhow::bail!("Interrupted"),
+    }
+}
+async fn run_inner() -> Result<()> {
     let http = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(120))
         .build()?;
     let token = auth::login(&http).await?;
+    let sandbox = tokio::task::spawn_blocking(Sandbox::start).await??;
     Session {
         http: &http,
         token: &token,

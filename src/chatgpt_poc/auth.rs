@@ -25,6 +25,7 @@ struct Registration {
 struct Grant {
     access_token: String,
     id_token: String,
+    #[serde(default)]
     scope: String,
 }
 #[derive(Deserialize)]
@@ -95,6 +96,16 @@ async fn listen(
         if !path.starts_with("/auth/callback?") {
             continue;
         }
+        if !Url::parse(&format!("http://127.0.0.1{path}")).is_ok_and(|u| {
+            u.query_pairs()
+                .find(|(k, _)| k == "state")
+                .is_some_and(|(_, v)| v == state)
+        }) {
+            let _ = socket
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                .await;
+            continue;
+        }
         let result = callback(path, state, prior);
         let _=socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to Syl to check sign-in.").await;
         return result;
@@ -141,7 +152,9 @@ pub(super) async fn login(http: &Client) -> Result<String> {
         Ok(())
     };
     let mut reg: Registration = match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).context("Invalid Syl ChatGPT registration file")?
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let r = Registration {
                 host: uuid::Uuid::new_v4().urn().to_string(),
@@ -181,16 +194,17 @@ pub(super) async fn login(http: &Client) -> Result<String> {
             .append_pair("agent_name_hint", "Sylphrena");
     }
     eprintln!(
-        "Continue with ChatGPT in your browser. This demo uses your ChatGPT plan for two requests."
+        "Continue with ChatGPT in your browser. This demo uses your ChatGPT plan for two inference requests."
     );
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
-    if !std::process::Command::new(opener)
+    if !tokio::process::Command::new(opener)
         .arg(url.as_str())
         .status()
+        .await
         .is_ok_and(|s| s.success())
     {
         eprintln!("Open this URL locally to continue: {url}");
@@ -243,4 +257,31 @@ fn callback_checks_registration() {
             .0,
         "a"
     );
+}
+
+// Synthetic signed fixture with a disposable key. No private key is retained.
+#[test]
+fn verifies_identity_and_permission() {
+    let keys:JwkSet=serde_json::from_value(serde_json::json!({"keys":[{"kty":"RSA","n":"wu4aXmhcLcvnAgv-G4z2tKpYhlT0IFawsxbPpmSV4vqnhXBQ-bsXS_qP4wMzw3hHzDwM0kl92HmbjWKNPK4QGtD7rHNQ8j_OW_3Zy4y4uddahyH8dGELUUde-PN28bR5H0q_UEFAPCdJQxmBNvTx2_1TsTMH2HfB5fGp7jJcWr-qb6o0vca02SCLVl1Ya_bFfSyTEA4KgGkbduySnKtn48BU0UA-4kbKSxAFEWvd-78toqWquVbMb6sOMJIFSLfmRWwr6UzoRpDEFZcNpWXDg1o8lZk7a3b4aTXKG-YpU-uYg2rAcdhdMxx3vGCKCfRhdpIhpA_fYcXUgQFbCEfWuQ","e":"AQAB","kid":"test"}]})).unwrap();
+    let mut g:Grant=serde_json::from_value(serde_json::json!({"access_token":"test","id_token":"eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3QifQ.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImV4cCI6NDEwMjQ0NDgwMCwibm9uY2UiOiJub25jZSIsInN1YiI6InRlc3QiLCJhdWQiOiJjbGllbnQifQ.mUFxSH-hUe_Uxo57eCmFSq68_Q52LENz3wqlX4sjunxynb0Ec8ONVLavvpHk-MXk0OyX3O51SYOptCpgte5kHaMAygdHwM3TVGYE1DDfl8FY2ElnWn_A5j2hVqQvyVPqKIHnAhUV1GHDZzUKzSGgLZlDyi8U-lhxaHzV21n5hM2ZPb-qi2MGnkkDV7l2zlNxEFIJ_ZWN0v8CW-lpBA-9BRYRK4OmNp9v7qozieJrJQDIGaTJVQ_5FfgBXsvG3s6nMRfLgpYSuEDriECvQXH7vXF1TBlmxahJOpzzrHDw6HEQR3wrKObPFPCUKkoVSWVZh-E3l4G01kxQmV51J7IwbQ"})).unwrap();
+    assert!(verify(&g, &keys, "client", "nonce").is_err());
+    g.scope = "chatgpt.tokens.use.direct".into();
+    assert_eq!(verify(&g, &keys, "client", "nonce").unwrap(), "test");
+    assert!(verify(&g, &keys, "other", "nonce").is_err());
+    assert!(verify(&g, &keys, "client", "other").is_err());
+    assert!(verify(&g, &JwkSet { keys: vec![] }, "client", "nonce").is_err());
+}
+
+#[tokio::test]
+async fn ignores_stray_callback() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(listen(listener, "expected", Some("id")));
+    for (state, status) in [("stray", 400), ("expected", 200)] {
+        let r = reqwest::get(format!("http://{addr}/auth/callback?state={state}&code=ok"))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), status);
+    }
+    assert_eq!(task.await.unwrap().unwrap().1, "ok");
 }
