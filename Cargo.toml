@@ -44,6 +44,11 @@ name = "syl"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
+sha2.workspace = true
+futures-util.workspace = true
+tempfile.workspace = true
+serde.workspace = true
 syl-core.workspace = true
 syl-container.workspace = true
 serde_json.workspace = true
@@ -55,7 +60,11 @@ reqwest.workspace = true
 crossterm = "0.28"
 rustyline = "14"
 unicode-width = "0.2"
+jsonwebtoken = { version = "9", default-features = false }
+rand = "0.8"
+eventsource-stream = "0.2"
+uuid = { version = "1.30.0", features = ["v4"] }
 
 [dev-dependencies]
-tempfile.workspace = true
+wiremock.workspace = true
 tokio.workspace = true

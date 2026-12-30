@@ -28,7 +28,7 @@ Syl is a lightweight AI agent written in Rust. She spins up a sandboxed Ubuntu c
 | **Podman** | `brew install podman && podman machine init --memory 8192 --cpus 8 && podman machine start` | `sudo apt install podman` |
 | **Git** | pre-installed | pre-installed |
 
-Set `ANTHROPIC_API_KEY`.
+Set `ANTHROPIC_API_KEY` for regular Syl sessions. The ChatGPT smoke test below uses browser sign-in instead.
 
 ## Quick Start
 
@@ -48,6 +48,26 @@ On first run Syl builds its image: Urithiru's Debian base (trixie-slim, with pac
 If your project has a `.devcontainer/devcontainer.json`, Syl uses it: its image or Dockerfile, Features, environment and lifecycle commands. Anything in it that runs scripts is shown in Syl's trust prompt first, alongside the project's hooks and MCP servers.
 
 Languages your project declares, in `mise.toml`, `.tool-versions`, `.nvmrc`, `.python-version` or `go.mod`, are installed with mise into a volume every project shares (`urithiru-mise`), so the agent finds the right Node, Python or Go without anything being baked into the image. A second project asking for the same version installs nothing. Rust stays with rustup, which reads `rust-toolchain.toml`.
+
+## ChatGPT subscription smoke test
+
+With Podman running, run `cargo run --locked --bin syl -- chatgpt-poc` from this checkout.
+Approve Sylphrena in the browser within five minutes. This uses two inference requests
+on an eligible [ChatGPT plan](https://developers.openai.com/siwc/token-sharing-open-source).
+There is no API-key fallback.
+
+Syl selects the first visible model, requests one argument-free `syl.sandbox_pwd` call,
+runs the fixed command `pwd` via Syl’s existing `run_bash` in a temporary Podman project,
+and returns the result to the model. Success requires a completed stream containing
+`/workspace`. The current repository is not mounted. No prompt or shell input is accepted.
+
+This standalone proof supports one registration. It saves the host ID, issued client ID
+and verified subject in `~/.config/syl/chatgpt-poc.json`. Tokens stay in memory.
+Each run starts a fresh browser sign-in. Manage plan use in ChatGPT settings.
+The REPL, `-p` and ACP still use Anthropic.
+
+For a real sandbox test with simulated model responses and no account usage, run
+`cargo test --bin syl chatgpt_poc -- --include-ignored`.
 
 ## CLI Options
 
