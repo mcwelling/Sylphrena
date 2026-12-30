@@ -177,6 +177,20 @@ pub fn is_safe_key(key: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// `text` with control characters other than newline and tab shown as
+/// visible symbols, so file contents, tool output or a name can't send
+/// escape sequences to the terminal.
+pub fn visible(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            '\x1b' => '␛',
+            c if c.is_control() => '�',
+            c => c,
+        })
+        .collect()
+}
+
 pub fn fmt_num(n: u64) -> String {
     if n == 0 {
         "0".to_string()

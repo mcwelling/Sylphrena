@@ -3,7 +3,6 @@ pub mod dispatch;
 pub mod env;
 pub mod fs;
 pub mod image;
-pub mod memory;
 pub mod workflow;
 
 use std::path::Path;
@@ -20,7 +19,13 @@ pub struct ToolContext<'a> {
     pub config: &'a AppConfig,
     pub model: &'a dyn ModelAdapter,
     pub container: &'a Container,
-    pub memory_dir: &'a Path,
+    pub memory: crate::memory::tools::MemoryCall<'a>,
+    /// Session logs, for `session_search`.
+    pub sessions_dir: Option<&'a Path>,
+    /// `~/.syl`.
+    pub user_dir: Option<&'a Path>,
+    /// Some of this session has been compacted away, so searching it helps.
+    pub compacted: bool,
     pub workflow_dir: &'a Path,
     /// Where `run_bash` saves output too long to show in full.
     pub spill: Option<&'a SpillDir>,
@@ -46,7 +51,7 @@ pub fn skill_tool() -> serde_json::Value {
 /// Tools that only read: a run of these in one turn is executed
 /// concurrently. Everything else runs one at a time, in order.
 pub fn is_read_only(name: &str) -> bool {
-    matches!(name, "read_file" | "grep" | "glob" | "ls" | "memory_read" | "env_show")
+    matches!(name, "read_file" | "grep" | "glob" | "ls" | "memory_read" | "session_search" | "env_show")
 }
 
 /// Run one tool call. Returns `(output, is_error)`.
@@ -60,11 +65,18 @@ pub async fn execute(
     let str_field = |key: &str| input[key].as_str().unwrap_or("").to_string();
     match name {
         "run_bash" => bash::run_bash(input, ctx.config, ctx.container, ctx.spill, call_id, cancel).await,
-        "memory_read" => (memory::memory_read(ctx.memory_dir, &str_field("key")), false),
-        "memory_write" => (
-            memory::memory_write(ctx.memory_dir, &str_field("key"), &str_field("content")),
-            false,
-        ),
+        "memory_read" | "memory_write" | "memory_edit" | "memory_delete" => crate::memory::tools::run(name, input, &ctx.memory),
+        "session_search" => {
+            let (input, project) = (input.clone(), ctx.project_dir.to_path_buf());
+            let (sessions, user) = (ctx.sessions_dir.map(Path::to_path_buf), ctx.user_dir.map(Path::to_path_buf));
+            let skip = (!ctx.compacted).then(|| ctx.memory.session_id.to_string());
+            // Indexing many new logs can take a while: off the async runtime.
+            tokio::task::spawn_blocking(move || {
+                crate::session_search::run(&input, sessions.as_deref(), &project, user.as_deref(), skip.as_deref())
+            })
+            .await
+            .unwrap_or_else(|e| (format!("[Tool error: {e}]"), true))
+        }
         "workflow_write" => (
             workflow::workflow_write(ctx.workflow_dir, &str_field("name"), &str_field("content")),
             false,

@@ -46,6 +46,18 @@ pub struct SharedState {
     /// system prompt (MCP tools, the `skill` tool).
     pub extra_tools: Mutex<std::sync::Arc<Vec<serde_json::Value>>>,
 
+    /// Memories this conversation has read, and which version: id → hash.
+    /// `memory_write` replaces only a version in here.
+    pub memory_seen: Mutex<HashMap<String, String>>,
+
+    /// `/memory off` clears it: the memory tools refuse, and conversations
+    /// started from then on get no memories.
+    pub memory_on: std::sync::atomic::AtomicBool,
+
+    /// Whether this conversation was started with memory, which fixes the
+    /// tools it is offered.
+    pub memory_offered: std::sync::atomic::AtomicBool,
+
     /// What subagents have cost this session, priced at their own models
     /// (their tokens aren't in `session_tokens`).
     pub subagent_cost_usd: Mutex<f64>,
@@ -83,6 +95,9 @@ impl SharedState {
             available_models: Mutex::new(crate::api::models::static_fallback()),
             system_prompt: Mutex::new(None),
             extra_tools: Mutex::new(Default::default()),
+            memory_seen: Mutex::new(HashMap::new()),
+            memory_on: std::sync::atomic::AtomicBool::new(true),
+            memory_offered: std::sync::atomic::AtomicBool::new(true),
             subagent_cost_usd: Mutex::new(0.0),
         })
     }

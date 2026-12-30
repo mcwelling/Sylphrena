@@ -17,7 +17,9 @@ use syl_core::api::types::StopReason;
 use syl_core::config::{build_config, parse_cli_args, AppConfig};
 use syl_core::model::AnthropicAdapter;
 use syl_core::session::{find_session, one_line, SessionInfo};
+use syl_core::memory::MemoryStore;
 use syl_core::shared::SharedState;
+use syl_core::util::visible as sanitize;
 use syl_rs::slash::{handle_slash, SlashAction, SlashContext};
 use syl_rs::tui::{
     animation,
@@ -53,6 +55,9 @@ async fn main() -> anyhow::Result<()> {
     }
     if cli.acp {
         return syl_rs::headless::run_acp().await;
+    }
+    if cli.memory_eval && !cli.help {
+        std::process::exit(syl_rs::memory_eval::run_eval(&cli).await?);
     }
 
     if cli.help {
@@ -96,6 +101,9 @@ async fn main() -> anyhow::Result<()> {
             println!("[Syl] Left out. Syl will ask again next time.");
             config.untrusted = None;
         }
+    }
+    if config.memory {
+        syl_rs::memory_cmd::ask_at_startup(&MemoryStore::new(&project_dir, config.user_dir.as_deref()));
     }
     if let Some(e) = &config.config_error {
         // Shown before anything else: with config.toml unreadable, its
@@ -265,7 +273,8 @@ fn print_help() {
          Usage: syl [options]\n\
          \x20      syl chatgpt-poc                            ChatGPT plan + Podman smoke test\n\
          \x20      syl -p \"prompt\" [--output json] [--plan]   one turn, no UI (prompt from stdin if omitted)\n\
-         \x20      syl acp                                    Agent Client Protocol agent on stdio (for Zed, Bondsmith)\n\n\
+         \x20      syl acp                                    Agent Client Protocol agent on stdio (for Zed, Bondsmith)\n\
+         \x20      syl memory-eval <tasks.toml> [--runs <n>] [--yes]   compare runs with and without memory\n\n\
          Options:\n  \
          --model <name>      Override model (default: claude-opus-5-5)\n  \
          --rate-limit <n>    TPM budget  (default: 60000)\n  \
@@ -278,6 +287,7 @@ fn print_help() {
          --fresh             Nuke container + start a new session\n  \
          --no-banner         Suppress startup banner\n  \
          --light             Light colour theme\n  \
+         --no-memory         Load no memories and offer no memory tools\n  \
          --help              Show this help"
     );
 }
@@ -744,6 +754,54 @@ impl Repl<'_> {
         }
     }
 
+    /// What Syl remembers is the user's business: a change to it goes into
+    /// the conversation as a diff, not only on the ticker.
+    fn show_memory_change(&self, tool: &str, output: &str) {
+        if syl_core::memory::WRITES.contains(&tool) {
+            self.print(&format!("{}\r\n", color_diff(&sanitize(output))));
+        }
+    }
+
+    /// `/memory edit`: open the memory in $VISUAL or $EDITOR and save what
+    /// comes back.
+    fn edit_memory(&mut self, store: &MemoryStore, scope: syl_core::memory::Scope, key: &str) -> String {
+        use syl_rs::memory_cmd::{editable, save_edited};
+        let (opened, text) = match editable(store, scope, key) {
+            Ok(t) => t,
+            Err(e) => return e,
+        };
+        // A private copy: the memory itself is changed only through the store.
+        let dir = std::env::temp_dir().join(format!("syl-memory-{}", syl_core::session::new_session_id()));
+        let file = dir.join("memory.md");
+        let made = {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(&dir).and_then(|()| std::fs::write(&file, &text))
+        };
+        if let Err(e) = made {
+            return format!("Couldn't make a copy to edit: {e}");
+        }
+        let editor = ["VISUAL", "EDITOR"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.trim().is_empty());
+        let editor = editor.unwrap_or_else(|| "vi".to_string());
+        // The editor gets the whole screen, then Syl's layout comes back.
+        let _ = terminal::write_raw(&mut *self.tui.stdout.lock().unwrap(), b"\x1b[r\x1b[2J\x1b[H");
+        // Through sh, since $EDITOR may have arguments ("code --wait").
+        let ran = std::process::Command::new("/bin/sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(&file).status();
+        let _ = terminal::write_raw(&mut *self.tui.stdout.lock().unwrap(), b"\x1b[2J");
+        let (cols, rows) = crossterm::terminal::size().unwrap_or((self.cols, self.rows));
+        self.apply_resize(cols, rows, false);
+        self.redraw_bars();
+        let edited = std::fs::read_to_string(&file);
+        let said = match (ran, edited) {
+            (Ok(s), Ok(new)) if s.success() => save_edited(store, scope, key, opened.as_deref(), &new),
+            (Ok(s), _) if !s.success() => format!("{editor} ended with {s}, so nothing was saved."),
+            (Err(e), _) => format!("Couldn't start {editor}: {e}"),
+            (_, Err(e)) => format!("Couldn't read the edited copy: {e}"),
+            _ => unreachable!("every case is above"),
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        said
+    }
+
     fn apply_resize(&mut self, cols: u16, rows: u16, turn_active: bool) {
         self.cols = cols;
         self.rows = rows;
@@ -757,7 +815,7 @@ impl Repl<'_> {
     ) -> anyhow::Result<()> {
         let mut editor = InputEditor::new()?;
         let workflow_dir = self.syl_dir.join("workflows");
-        let memory_dir = self.syl_dir.join("memory");
+        let memory = MemoryStore::new(self.syl_dir.parent().unwrap_or(self.syl_dir), self.config.user_dir.as_deref());
         let log_path = self.syl_dir.join("syl.log");
 
         if let Some(e) = &self.config.config_error {
@@ -879,7 +937,8 @@ impl Repl<'_> {
                     sessions_dir: self.sessions_dir,
                     session_id: self.session.as_ref().map(|s| s.id.as_str()),
                     workflow_dir: &workflow_dir,
-                    memory_dir: &memory_dir,
+                    memory: &memory,
+                    memory_on: self.config.memory && self.state.memory_on.load(std::sync::atomic::Ordering::Relaxed),
                     log_path: &log_path,
                     model: &self.model,
                     timeout_ms: self.config.timeout_ms,
@@ -899,6 +958,13 @@ impl Repl<'_> {
                         match result.action {
                             SlashAction::Exit => break,
                             SlashAction::Continue => {}
+                            SlashAction::EditMemory { scope, key } => {
+                                let said = self.edit_memory(&memory, scope, &key);
+                                self.print(&format!("{}\r\n", said.replace('\n', "\r\n")));
+                            }
+                            SlashAction::SetMemory(on) => {
+                                self.state.memory_on.store(on, std::sync::atomic::Ordering::Relaxed);
+                            }
                             SlashAction::Agent(cmd) => {
                                 let _ = self.commands.send(cmd);
                                 if !self.await_session_reply(events).await {
@@ -1106,7 +1172,14 @@ impl Repl<'_> {
                     }
                     // Back to the spinner for the task call, so a subagent
                     // waiting on the model doesn't look stuck.
-                    AgentEvent::ToolCallFinished { .. } if !active.is_empty() => self.show_running(&active),
+                    AgentEvent::ToolCallFinished { name, output, is_error, .. } => {
+                        if !is_error {
+                            self.show_memory_change(&name, &output);
+                        }
+                        if !active.is_empty() {
+                            self.show_running(&active);
+                        }
+                    }
                     AgentEvent::Notice { message } => {
                         self.print(&format!("\x1b[2m[{agent}] {}\x1b[0m\r\n", sanitize(&message)))
                     }
@@ -1147,6 +1220,9 @@ impl Repl<'_> {
                                 self.print(&format!("    {color}{line}\x1b[0m\r\n"));
                             }
                         }
+                    }
+                    if !is_error {
+                        self.show_memory_change(&name, &output);
                     }
                     // Tool calls go on the one-line ticker, not into the
                     // conversation; /tools shows them in full.
@@ -1359,7 +1435,8 @@ fn tool_brief(name: &str, input: &serde_json::Value) -> String {
             if p.is_empty() { ".".to_string() } else { p }
         }
         "grep" | "glob" => arg("pattern"),
-        "memory_read" | "memory_write" => arg("key"),
+        "memory_read" | "memory_write" | "memory_edit" | "memory_delete" => arg("key"),
+        "session_search" => if arg("query").is_empty() { arg("session") } else { arg("query") },
         "workflow_write" | "workflow_delete" => arg("name"),
         "dispatch_agent" => arg("source"),
         _ => String::new(),
@@ -1378,7 +1455,7 @@ fn tool_outcome(name: &str, output: &str, is_error: bool) -> String {
         return output.lines().find(|l| !l.trim().is_empty()).unwrap_or("failed").to_string();
     }
     match name {
-        "edit_file" | "write_file" => {
+        "edit_file" | "write_file" | "memory_write" | "memory_edit" | "memory_delete" => {
             let added = output.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).count();
             let removed = output.lines().filter(|l| l.starts_with('-') && !l.starts_with("---")).count();
             format!("+{added} -{removed}")
@@ -1423,20 +1500,6 @@ fn clip_visible(text: &str, cols: u16) -> String {
     out
 }
 
-/// `text` with control characters other than newline and tab shown as
-/// visible symbols, so tool output (file contents, a diff, a file name)
-/// can't send escape sequences to the terminal.
-fn sanitize(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '\n' | '\t' => c,
-            '\x1b' => '␛',
-            c if c.is_control() => '�',
-            c => c,
-        })
-        .collect()
-}
-
 /// How a finished tool call is shown in the scroll region.
 fn tool_display(name: &str, input: &serde_json::Value, content: &str) -> String {
     let content = &sanitize(content);
@@ -1456,13 +1519,13 @@ fn tool_display(name: &str, input: &serde_json::Value, content: &str) -> String 
             out.push_str("└────────────────────────────────────────");
             out
         }
-        "memory_read" | "memory_write" => format!("[memory] {content}"),
+        "memory_read" | "session_search" => format!("[{name}] {content}"),
         "workflow_write" | "workflow_delete" => format!("[workflow] {content}"),
         "read_file" => {
             let path = input["path"].as_str().unwrap_or("?");
             format!("[read_file: {path}] ({} chars)", content.len())
         }
-        "edit_file" | "write_file" => color_diff(content),
+        "edit_file" | "write_file" | "memory_write" | "memory_edit" | "memory_delete" => color_diff(content),
         "grep" | "glob" => {
             let pattern = input["pattern"].as_str().unwrap_or("?");
             let n = content.lines().filter(|l| !l.starts_with("[...")).count();

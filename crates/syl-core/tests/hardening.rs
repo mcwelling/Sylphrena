@@ -9,7 +9,6 @@ use syl_core::api::compaction::{choose_keep_boundary, KeepBoundary};
 const WINDOW: usize = 10;
 use syl_core::api::types::{ContentBlock, Message, MessageContent};
 use syl_core::container::name_for as container_name_for;
-use syl_core::tools::memory::{memory_read, memory_write};
 use syl_core::tools::workflow::{load_workflow, workflow_delete, workflow_write};
 use syl_core::util::{is_safe_key, shell_quote, truncate_output, MAX_TOOL_OUTPUT};
 
@@ -30,18 +29,6 @@ fn safe_keys_reject_traversal_and_junk() {
         assert!(!is_safe_key(k), "{k:?} should be rejected");
     }
     assert!(!is_safe_key(&"a".repeat(129)));
-}
-
-#[test]
-fn memory_write_cannot_escape_memory_dir() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mem = tmp.path().join("memory");
-    let r = memory_write(&mem, "../escaped", "pwned");
-    assert!(r.starts_with("Error: invalid memory key"), "{r}");
-    assert!(!tmp.path().join("escaped.md").exists());
-
-    let r = memory_read(&mem, "../escaped");
-    assert!(r.starts_with("Error: invalid memory key"), "{r}");
 }
 
 #[test]

@@ -113,7 +113,17 @@ pub enum EntryKind {
     Restored { commit: String, safety: String },
     /// A `task` (or `dispatch_agent`) call ran `agent` in the child session
     /// `session`, logged under `agents/<this session's id>/`.
-    Subagent { tool_use_id: String, agent: String, session: String },
+    Subagent {
+        tool_use_id: String,
+        agent: String,
+        session: String,
+        /// It read web or MCP content.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        outside: bool,
+    },
+    /// Versions of memories the conversation knows about, by id: all of
+    /// them when the prompt is built, then what changed (None: removed).
+    MemorySeen { versions: std::collections::BTreeMap<String, Option<String>> },
     /// Something the model should know that isn't a prompt: the mode
     /// changed, or files were restored. Added to the next user message.
     Note { text: String },
@@ -164,6 +174,9 @@ pub struct History {
     pub name: Option<String>,
     pub model: Option<String>,
     pub forked_from: Option<ForkOrigin>,
+    /// Memory versions the conversation knows about; None before the first
+    /// `MemorySeen`.
+    pub memory_seen: Option<std::collections::BTreeMap<String, String>>,
 }
 
 impl History {
@@ -300,6 +313,15 @@ impl History {
                         });
                         self.starts.push(e.id.clone());
                     }
+                }
+            }
+            EntryKind::MemorySeen { versions } => {
+                let seen = self.memory_seen.get_or_insert_with(Default::default);
+                for (id, hash) in versions {
+                    match hash {
+                        Some(h) => seen.insert(id.clone(), h.clone()),
+                        None => seen.remove(id),
+                    };
                 }
             }
             EntryKind::Approval { .. }
@@ -889,6 +911,42 @@ pub fn receipts(entries: &[Entry]) -> Vec<Receipt> {
         }
     }
     out
+}
+
+/// The tool that last brought web or MCP content into the conversation, if
+/// any did (a refused call brought nothing).
+pub fn outside_content(entries: &[Entry]) -> Option<String> {
+    let refused: HashSet<&str> = entries
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::Approval { tool_use_id, decision, .. } if decision == "deny" => Some(tool_use_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut calls: std::collections::HashMap<&str, &str> = Default::default();
+    let mut last = None;
+    for e in entries {
+        match &e.kind {
+            EntryKind::Message { message } => {
+                let MessageContent::Blocks(blocks) = &message.content else { continue };
+                for b in blocks {
+                    if let ContentBlock::ToolUse { id, name, .. } = b {
+                        if matches!(name.as_str(), "fetch" | "dispatch_agent") || name.contains("__") {
+                            calls.insert(id, name);
+                        }
+                    }
+                }
+            }
+            EntryKind::ToolResult { tool_use_id, .. } if !refused.contains(tool_use_id.as_str()) => {
+                if let Some(name) = calls.get(tool_use_id.as_str()) {
+                    last = Some(name.to_string());
+                }
+            }
+            EntryKind::Subagent { agent, outside: true, .. } => last = Some(format!("the {agent} subagent")),
+            _ => {}
+        }
+    }
+    last
 }
 
 /// The checkpoints in a chain, oldest first: the commit, its label, and

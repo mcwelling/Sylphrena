@@ -190,7 +190,7 @@ footer { margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--border
     <tr><td>Container-first sandbox</td><td>Every command runs in a per-project Podman container. <code>.syl/</code> is mounted read-only, and <code>~/.ssh</code> is read-only. Most harnesses either have no sandbox (pi) or bolt on Seatbelt/bubblewrap (CodeWhale, Codex). This is Syl’s main differentiator.</td></tr>
     <tr><td>Single Rust binary</td><td>Fast startup and no Node or Python runtime. Goose and CodeWhale make the same bet.</td></tr>
     <tr><td>Prompt-cache discipline</td><td>Frozen system prompt, append-only history and thinking-block handling are already correct for Opus 5.5.</td></tr>
-    <tr><td>Persona and memory</td><td>Persistent markdown memories are injected at conversation start. The persona gives Syl character.</td></tr>
+    <tr><td>Persona and memory</td><td>Markdown memories, one fact each, for a project or for all of them, with an index once they grow, approval for ones that came with a clone, undo, and search over past sessions (see <a href="memory.html">memory</a>). The persona gives Syl character.</td></tr>
     <tr><td>Workflows</td><td>Markdown pipelines run with <code>/workflow</code>. These are a seed for something recipe-like.</td></tr>
     <tr><td>Cost and TPM tracking</td><td>Live cost and rate-limit bars.</td></tr>
   </tbody>

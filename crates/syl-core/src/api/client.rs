@@ -626,25 +626,75 @@ pub fn syl_tools() -> serde_json::Value {
         },
         {
             "name": "memory_read",
-            "description": "Retrieve persistent memories from previous sessions. Call with no key to list all memories, or with a specific key to read one.",
+            "description": "Read a memory from earlier sessions by key. With no key, list them all, one line each.",
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "key": {"type": "string", "description": "Topic name to read (e.g. 'project-stack'). Omit or leave empty to list all memories."}
+                    "key":   {"type": "string", "description": "The memory's key. Omit to list all."},
+                    "scope": {"type": "string", "enum": ["project", "user"], "description": "Only look here. Default: the project's, then the user's."}
                 },
                 "required": []
             }
         },
         {
             "name": "memory_write",
-            "description": "Write or update a memory entry.",
+            "description": "Save one fact for later sessions, or replace a memory whose current version you have read. Syl adds the dates and source. The user sees a diff.",
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "key":     {"type": "string", "description": "Memory key."},
-                    "content": {"type": "string", "description": "Content to store."}
+                    "key":         {"type": "string", "description": "Short kebab-case name."},
+                    "description": {"type": "string", "description": "The fact itself in one line, at most 200 characters: often all a later session sees."},
+                    "content":     {"type": "string", "description": "The detail: why, how to apply it, exceptions. At most 6000 characters."},
+                    "type":        {"type": "string", "enum": ["user", "feedback", "project", "reference"], "description": "user: who they are and what they prefer; feedback: a correction of how you work; project: a decision or trap here; reference: where to find something."},
+                    "paths":       {"type": "array", "items": {"type": "string"}, "description": "Workspace files the fact depends on, so it can be checked later."},
+                    "pin":         {"type": "boolean", "description": "Keep it in full in every prompt. Only for standing rules."},
+                    "scope":       {"type": "string", "enum": ["project", "user"], "description": "user: every project, only when the user asks for that. Default project."}
                 },
-                "required": ["key", "content"]
+                "required": ["key", "description", "content"]
+            }
+        },
+        {
+            "name": "memory_edit",
+            "description": "Change part of a memory: replace old_string, which must occur exactly once in its text, and/or set the other fields. The user sees a diff.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "key":         {"type": "string"},
+                    "old_string":  {"type": "string"},
+                    "new_string":  {"type": "string"},
+                    "description": {"type": "string"},
+                    "type":        {"type": "string", "enum": ["user", "feedback", "project", "reference"]},
+                    "paths":       {"type": "array", "items": {"type": "string"}},
+                    "pin":         {"type": "boolean"},
+                    "scope":       {"type": "string", "enum": ["project", "user"], "description": "Default project."}
+                },
+                "required": ["key"]
+            }
+        },
+        {
+            "name": "memory_delete",
+            "description": "Delete a memory that is wrong or no longer needed. The user can undo it.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "key":   {"type": "string"},
+                    "scope": {"type": "string", "enum": ["project", "user"], "description": "Default project."}
+                },
+                "required": ["key"]
+            }
+        },
+        {
+            "name": "session_search",
+            "description": "Search what the user and you said in past sessions in this project (not tool output). Returns short extracts; pass a result's session and entry to read that exchange. Use it for questions like \"how did we fix this before?\". What was said may be out of date.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "query":   {"type": "string", "description": "Words to look for."},
+                    "limit":   {"type": "integer", "description": "Most results. Default 8."},
+                    "session": {"type": "string", "description": "With entry: read the exchange around a result."},
+                    "entry":   {"type": "string"}
+                },
+                "required": []
             }
         },
         {
