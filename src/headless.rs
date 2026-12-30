@@ -96,7 +96,6 @@ pub async fn run_print(cli: &CliArgs) -> anyhow::Result<i32> {
         tokio::task::spawn_blocking(move || c.start_or_resume(fresh, &|m| eprintln!("{m}"))).await??;
     }
 
-
     let json = cli.output_json;
     let mut handle = agent::spawn(Agent { config, state, model, container, paths, start });
 

@@ -80,7 +80,7 @@ pub async fn connect(
     let adapter: Arc<dyn ModelAdapter> = match config.provider.as_str() {
         "anthropic" => Arc::new(AnthropicAdapter::new(http, state.clone())),
         "chatgpt" => {
-            let provider = crate::chatgpt::ChatGptAdapter::new(config.timeout_ms)?;
+            let mut provider = crate::chatgpt::ChatGptAdapter::new(config.timeout_ms)?;
             let models = provider.models().await?;
             if config.model.is_empty() {
                 config.model = models[0].id.clone();

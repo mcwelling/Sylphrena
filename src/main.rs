@@ -38,8 +38,8 @@ use syl_rs::tui::{
 async fn main() -> anyhow::Result<()> {
     // 1. Parse CLI args (hand-rolled parser in config.rs)
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    if matches!(raw_args.first().map(String::as_str),Some("login"|"logout"|"auth-status")) {
-        anyhow::ensure!(raw_args.len()==2 && raw_args[1]=="chatgpt","Usage: syl login|logout|auth-status chatgpt");
+    if matches!(raw_args.first().map(String::as_str), Some("login" | "logout" | "auth-status")) {
+        anyhow::ensure!(raw_args.len() == 2 && raw_args[1] == "chatgpt", "Usage: syl login|logout|auth-status chatgpt");
         return syl_core::chatgpt::auth::command(&raw_args[0]).await;
     }
     if raw_args.first().is_some_and(|s| s == "chatgpt-poc") {
@@ -47,7 +47,13 @@ async fn main() -> anyhow::Result<()> {
         return chatgpt_poc::run().await;
     }
     let arg_strs: Vec<&str> = raw_args.iter().map(|s| s.as_str()).collect();
-    let cli = parse_cli_args(&arg_strs);
+    let mut cli = parse_cli_args(&arg_strs);
+    if cli.provider.is_none() && !cli.help {
+        if let Some(p) = std::env::var_os("SYL_PROVIDER") {
+            anyhow::ensure!(p == "anthropic" || p == "chatgpt", "SYL_PROVIDER expects anthropic or chatgpt");
+            cli.provider = p.into_string().ok();
+        }
+    }
     if !cli.errors.is_empty() {
         for e in &cli.errors {
             eprintln!("syl: {e}");
@@ -1295,6 +1301,10 @@ impl Repl<'_> {
                     .map(|m| m.id.clone())
             };
 
+            if canonical.is_none() && self.config.provider == "chatgpt" {
+                self.print("[Syl] Model unavailable on this ChatGPT plan. Use /model to see choices.\r\n");
+                return None;
+            }
             let model_id = canonical.clone().unwrap_or_else(|| arg.clone());
             let note = if canonical.is_none() {
                 " \x1b[2m(not in model list — the API will validate)\x1b[0m"

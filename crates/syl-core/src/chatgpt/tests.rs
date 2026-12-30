@@ -133,3 +133,17 @@ async fn stream_requires_completion_and_emits_deltas() {
         drop(mock);
     }
 }
+
+#[test]
+fn unfinished_items_and_unknown_incomplete_reasons_fail_closed() {
+    let body = request(&AppConfig::default(), &[]);
+    let mut item = call();
+    item["status"] = json!("in_progress");
+    assert!(finish(&json!({"output":[item]}), &body, false).is_err());
+    assert!(finish(&json!({"output":[]}), &body, true).is_err());
+    let filtered = json!({"output":[],"incomplete_details":{"reason":"content_filter"}});
+    assert_eq!(
+        finish(&filtered, &body, true).unwrap().stop_reason,
+        StopReason::Other("refusal".into())
+    );
+}

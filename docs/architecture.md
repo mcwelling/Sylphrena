@@ -68,7 +68,7 @@ Model calls go through the `ModelAdapter` trait (`crates/syl-core/src/model.rs`)
 
 ### ChatGPT plan
 
-`chatgpt/auth.rs` uses browser OAuth with a loopback listener, PKCE, state and nonce. It verifies the ID token against OpenAI’s signing keys and binds the issued client ID to the verified subject. A separate file lock serializes sign-in, refresh and logout. Atomic replacements keep tokens in a mode-0600 file outside the session log. Access tokens refresh near expiry or once after a 401. Logout attempts revocation before discarding tokens.
+`chatgpt/auth.rs` uses browser OAuth with a loopback listener, PKCE, state and nonce. It verifies the ID token against OpenAI’s signing keys and binds the issued client ID to the verified subject. A separate file lock serializes sign-in, refresh and logout. Atomic replacements keep tokens in a mode-0600 file outside the session log. Access tokens refresh near expiry or once after a 401. Logout clears local tokens under lock and then requests remote revocation. Browser consent and revocation happen outside the lock. A registration revision prevents an old sign-in from overwriting a newer login or logout.
 
 `chatgpt/mod.rs` discovers visible models through `/v1/models`, then posts streaming `store: false` requests to `/v1/responses`. Each request carries the current instructions, history and allowed function tools in the `syl` namespace. The adapter replays call IDs, tool results and encrypted reasoning. Only complete, advertised calls reach the existing tool dispatcher. Permissions, local MCP servers, checkpointing and sandbox execution stay in Syl. Usage totals exclude cached input from the uncached count. There is no fallback to a different provider.
 

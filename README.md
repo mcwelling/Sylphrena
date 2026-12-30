@@ -92,7 +92,7 @@ For a real sandbox test with simulated model responses and no account usage, run
 | `--provider <name>` | `anthropic` | Select `anthropic` or `chatgpt` |
 | `--model <name>` | Provider default | Starting model (switch live with `/model`) |
 | `--rate-limit <n>` | none | A tokens-per-minute cap below the API's own limits (Syl follows those from the API's response headers either way) |
-| `--timeout <secs>` | `120` | Request timeout |
+| `--timeout <secs>` | `120` | Request timeout (ChatGPT uses connect and read-idle timeouts) |
 | `--thinking <n>` | — | Extended thinking token budget. On adaptive-thinking models (Opus 4.7+, all 5.x models, including the default) the budget is ignored and Syl streams summarized thinking instead |
 | `--image <mode>` | `auto` | `kitty` / `iterm2` / `sixel` / `symbols` |
 | `--continue`, `-c` | — | Continue the most recent session that has messages |

@@ -25,15 +25,20 @@ use tokio_util::sync::CancellationToken;
 
 pub struct ChatGptAdapter {
     http: Client,
+    catalog: Vec<String>,
 }
 
 impl ChatGptAdapter {
     pub fn new(timeout_ms: u64) -> Result<Self> {
         let http = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_millis(timeout_ms))
+            .connect_timeout(std::time::Duration::from_millis(timeout_ms))
+            .read_timeout(std::time::Duration::from_millis(timeout_ms))
             .build()?;
-        Ok(Self { http })
+        Ok(Self {
+            http,
+            catalog: Vec::new(),
+        })
     }
 
     async fn request(&self, body: Option<&Value>) -> Result<Response> {
@@ -62,7 +67,7 @@ impl ChatGptAdapter {
         }
         unreachable!()
     }
-    pub async fn models(&self) -> Result<Vec<DiscoveredModel>> {
+    pub async fn models(&mut self) -> Result<Vec<DiscoveredModel>> {
         let catalog: Value = self.request(None).await?.json().await?;
         let models: Vec<_> = catalog["models"]
             .as_array()
@@ -79,6 +84,7 @@ impl ChatGptAdapter {
             })
             .collect();
         ensure!(!models.is_empty(), "No visible ChatGPT models");
+        self.catalog = models.iter().map(|m| m.id.clone()).collect();
         Ok(models)
     }
 }
@@ -104,6 +110,11 @@ impl ModelAdapter for ChatGptAdapter {
     ) -> BoxFuture<'a, Result<TurnResult>> {
         Box::pin(async move {
             let request = async {
+                ensure!(
+                    self.catalog.contains(&req.config.model),
+                    "Model {} is unavailable on this ChatGPT plan",
+                    req.config.model
+                );
                 let body = payload(req)?;
                 let response = self.request(Some(&body)).await?;
                 consume(response, &body, delta).await
@@ -220,9 +231,8 @@ async fn consume(response: Response, body: &Value, delta: DeltaFn<'_>) -> Result
             Some("response.output_text.delta" | "response.refusal.delta") => {
                 delta(BlockDeltaEvent::TextDelta { text: text() })
             }
-            Some("response.function_call_arguments.delta") => {
-                delta(BlockDeltaEvent::InputJsonDelta { text: text() })
-            }
+            // Parallel calls can interleave. Use completed arguments keyed by call ID.
+            Some("response.function_call_arguments.delta") => {}
             Some("response.reasoning_summary_text.delta") => {
                 delta(BlockDeltaEvent::ThinkingDelta { text: text() })
             }
@@ -278,6 +288,11 @@ fn finish(response: &Value, body: &Value, incomplete: bool) -> Result<TurnResult
             }
             Some("function_call") if incomplete => {}
             Some("function_call") => {
+                ensure!(
+                    item.get("status")
+                        .is_none_or(|status| status == "completed"),
+                    "ChatGPT returned an unfinished tool call"
+                );
                 let name = item["name"].as_str().context("Missing function name")?;
                 let id = item["call_id"].as_str().context("Missing call id")?;
                 ensure!(
@@ -312,7 +327,8 @@ fn finish(response: &Value, body: &Value, incomplete: bool) -> Result<TurnResult
         match response["incomplete_details"]["reason"].as_str() {
             Some("max_output_tokens") => StopReason::MaxTokens,
             Some("context_length_exceeded") => StopReason::ContextWindowExceeded,
-            _ => StopReason::Other("incomplete".into()),
+            Some("content_filter") => StopReason::Other("refusal".into()),
+            _ => anyhow::bail!("ChatGPT returned an incomplete response"),
         }
     } else if refused {
         StopReason::Other("refusal".into())

@@ -19,6 +19,8 @@ const INITIAL: &str = "dynamic_agent_client";
 #[derive(Serialize, Deserialize)]
 struct Registration {
     host: String,
+    #[serde(default)]
+    revision: u64,
     account: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session: Option<Session>,
@@ -189,6 +191,7 @@ impl Store {
                 serde_json::from_slice(&bytes).context("Invalid Syl ChatGPT registration file")?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Registration {
+                revision: 0,
                 host: uuid::Uuid::new_v4().urn().to_string(),
                 account: None,
                 session: None,
@@ -214,8 +217,13 @@ impl Store {
     }
 }
 pub async fn login(http: &Client, persist: bool) -> Result<String> {
-    let mut store = Store::open().await?;
-    let reg = &mut store.reg;
+    // Never keep the process lock across interactive browser consent.
+    let Registration {
+        host,
+        account,
+        revision,
+        ..
+    } = Store::open().await?.reg;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let redirect = format!(
         "http://127.0.0.1:{}/auth/callback",
@@ -223,11 +231,11 @@ pub async fn login(http: &Client, persist: bool) -> Result<String> {
     );
     let (state, nonce, verifier) = (random(), random(), random());
     let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
-    let prior = reg.account.as_ref().map(|a| a.0.as_str());
+    let prior = account.as_ref().map(|a| a.0.as_str());
     let mut url = Url::parse(&format!("{ISSUER}/api/accounts/authorize"))?;
     url.query_pairs_mut().extend_pairs([
         ("client_id", prior.unwrap_or(INITIAL)),
-        ("ext_agent_host_id", &reg.host),
+        ("ext_agent_host_id", &host),
         ("response_type", "code"),
         (
             "scope",
@@ -285,9 +293,16 @@ pub async fn login(http: &Client, persist: bool) -> Result<String> {
         .await?;
     let sub = verify(&grant, &keys, &id, &nonce)?;
     ensure!(
-        reg.account.as_ref().is_none_or(|a| a.1 == sub),
+        account.as_ref().is_none_or(|a| a.1 == sub),
         "Different ChatGPT account"
     );
+    let mut store = Store::open().await?;
+    let reg = &mut store.reg;
+    ensure!(
+        reg.host == host && reg.revision == revision,
+        "Registration changed during sign-in. Try again."
+    );
+    reg.revision += 1;
     reg.account = Some((id, sub));
     if persist {
         ensure!(
@@ -418,8 +433,8 @@ pub async fn command(action: &str) -> Result<()> {
         login(&http, true).await?;
         return Ok(());
     }
-    let mut store = Store::open().await?;
-    let Some(session) = store.reg.session.take() else {
+    let store = Store::open().await?;
+    let Some(session) = store.reg.session.as_ref() else {
         println!("ChatGPT signed out");
         return Ok(());
     };
@@ -431,17 +446,30 @@ pub async fn command(action: &str) -> Result<()> {
         return Ok(());
     }
     ensure!(action == "logout", "Unknown authentication command");
-    let id = &store.reg.account.as_ref().context(SIGN_IN)?.0;
+    let confirmed = logout(&http, store, &format!("{ISSUER}/api/accounts/oauth/revoke")).await?;
+    println!("Signed out locally.");
+    if !confirmed {
+        eprintln!("Remote revocation was not confirmed. Disconnect Sylphrena in ChatGPT settings.")
+    }
+    Ok(())
+}
+
+async fn logout(http: &Client, mut store: Store, endpoint: &str) -> Result<bool> {
+    let session = store.reg.session.take().context(SIGN_IN)?;
+    let id = store.reg.account.as_ref().context(SIGN_IN)?.0.clone();
+    store.reg.revision += 1;
+    store.save()?;
+    drop(store);
     let mut confirmed = false;
     for delay in [0, 1, 2] {
         tokio::time::sleep(Duration::from_secs(delay)).await;
         let r = http
-            .post(format!("{ISSUER}/api/accounts/oauth/revoke"))
+            .post(endpoint)
             .timeout(Duration::from_secs(8))
             .form(&[
                 ("token", session.refresh_token.as_str()),
                 ("token_type_hint", "refresh_token"),
-                ("client_id", id),
+                ("client_id", id.as_str()),
             ])
             .send()
             .await;
@@ -455,12 +483,7 @@ pub async fn command(action: &str) -> Result<()> {
             }
         }
     }
-    store.save()?;
-    println!("Signed out locally.");
-    if !confirmed {
-        eprintln!("Remote revocation was not confirmed. Disconnect Sylphrena in ChatGPT settings.")
-    }
-    Ok(())
+    Ok(confirmed)
 }
 
 #[tokio::test]
@@ -516,4 +539,41 @@ async fn renewal_rotates_once_and_persists_privately() {
             .unwrap(),
         "updated"
     );
+}
+
+#[tokio::test]
+async fn logout_revokes_and_forgets_tokens_but_keeps_registration() {
+    use wiremock::{
+        matchers::{body_string_contains, method},
+        Mock, MockServer, ResponseTemplate,
+    };
+    for status in [200, 400] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::at(dir.path()).unwrap();
+        store.reg.account = Some(("client".into(), "subject".into()));
+        store.reg.session = Some(Session {
+            access_token: "test".into(),
+            refresh_token: "renewable".into(),
+            expires: 0,
+        });
+        store.save().unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("token=renewable"))
+            .and(body_string_contains("client_id=client"))
+            .and(body_string_contains("token_type_hint=refresh_token"))
+            .respond_with(ResponseTemplate::new(status))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            logout(&super::client().unwrap(), store, &server.uri())
+                .await
+                .unwrap(),
+            status == 200
+        );
+        let reopened = Store::at(dir.path()).unwrap();
+        assert!(reopened.reg.session.is_none());
+        assert_eq!(reopened.reg.account.unwrap().0, "client");
+    }
 }
