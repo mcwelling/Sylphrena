@@ -9,7 +9,7 @@ use syl_container::{Container, ContainerOptions};
 use syl_core::agent::{self, Agent, AgentCommand, AgentEvent, Mode, SessionPaths, SessionStart, TurnEnd};
 use syl_core::config::{build_config, AppConfig, CliArgs};
 use syl_core::control::PermissionAnswer;
-use syl_core::model::AnthropicAdapter;
+use syl_core::model::connect;
 use syl_core::session::find_session;
 use syl_core::shared::SharedState;
 
@@ -63,7 +63,7 @@ pub async fn run_print(cli: &CliArgs) -> anyhow::Result<i32> {
     let syl_dir = project_dir.join(".syl");
     std::fs::create_dir_all(&syl_dir)?;
     let _log_guard = syl_core::logging::init_logging(&syl_dir)?;
-    let config = build_config(cli, &syl_dir);
+    let mut config = build_config(cli, &syl_dir);
     if let Some(e) = &config.config_error {
         eprintln!("[syl] config.toml can't be read, so every tool call asks (and -p refuses it): {e}");
     }
@@ -86,6 +86,9 @@ pub async fn run_print(cli: &CliArgs) -> anyhow::Result<i32> {
         None => SessionStart::New,
     };
 
+    let http = http_client(&config)?;
+    let state = SharedState::new();
+    let model = connect(&mut config, http, state.clone()).await?;
     let container = Arc::new(container_for(&project_dir, &config));
     {
         let c = container.clone();
@@ -93,10 +96,7 @@ pub async fn run_print(cli: &CliArgs) -> anyhow::Result<i32> {
         tokio::task::spawn_blocking(move || c.start_or_resume(fresh, &|m| eprintln!("{m}"))).await??;
     }
 
-    let http = http_client(&config)?;
-    let state = SharedState::new();
-    *state.current_model.lock().unwrap() = config.model.clone();
-    let model = Arc::new(AnthropicAdapter::new(http, state.clone()));
+
     let json = cli.output_json;
     let mut handle = agent::spawn(Agent { config, state, model, container, paths, start });
 
@@ -218,17 +218,17 @@ pub async fn run_print(cli: &CliArgs) -> anyhow::Result<i32> {
 
 /// `syl acp`: serve the Agent Client Protocol on stdin/stdout. Logs go to
 /// `~/.syl/acp.log` (stdout carries protocol messages only).
-pub async fn run_acp() -> anyhow::Result<()> {
+pub async fn run_acp(cli: CliArgs) -> anyhow::Result<()> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let log_dir = home.join(".syl");
     let _log_guard = syl_core::logging::init_logging_named(&log_dir, "acp.log")?;
     let base = AppConfig::default();
     let opts = syl_core::acp::AcpOptions {
         container: Arc::new(|dir: &Path, config: &AppConfig| container_for(dir, config)),
-        config: Arc::new(|dir: &Path| {
+        config: Arc::new(move |dir: &Path| {
             let syl_dir = dir.join(".syl");
             let _ = std::fs::create_dir_all(&syl_dir);
-            build_config(&CliArgs::default(), &syl_dir)
+            build_config(&cli, &syl_dir)
         }),
         http: http_client(&base)?,
         start_containers: true,

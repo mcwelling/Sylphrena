@@ -202,7 +202,7 @@ Slash commands:
             .map(|l| [bucket("in", l.input), bucket("out", l.output)].into_iter().flatten().collect())
             .unwrap_or_default();
         let api = if api.is_empty() { "API limits not seen yet".to_string() } else { format!("API {}", api.join(", ")) };
-        let rate_display = if ctx.rate_limit == 0 {
+        let rate_display = if ctx.config.provider == "chatgpt" { "ChatGPT plan (manage in ChatGPT settings)".to_string() } else if ctx.rate_limit == 0 {
             api
         } else {
             format!("{api}; own cap {} tpm", ctx.rate_limit)

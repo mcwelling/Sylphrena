@@ -187,7 +187,7 @@ pub fn build_compacted_messages(summary: Option<&str>, keep_msgs: Vec<Message>) 
 
 fn compaction_config(base: &AppConfig) -> AppConfig {
     AppConfig {
-        model:           COMPACT_MODEL.to_string(),
+        model: if base.provider == "chatgpt" { base.model.clone() } else { COMPACT_MODEL.to_string() },
         // Haiku 5.5 always thinks, and thinking spends output tokens, so
         // leave room for the summary after it.
         max_tokens:      16_384,

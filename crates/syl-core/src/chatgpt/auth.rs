@@ -1,4 +1,4 @@
-//! Single-account proof. Keep the registration, never persist bearer tokens.
+//! Single-account OAuth. A separate file lock serializes rotating grants across processes.
 use super::API;
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
@@ -20,11 +20,23 @@ const INITIAL: &str = "dynamic_agent_client";
 struct Registration {
     host: String,
     account: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<Session>,
+}
+#[derive(Serialize, Deserialize)]
+struct Session {
+    access_token: String,
+    refresh_token: String,
+    expires: u64,
 }
 #[derive(Deserialize)]
 struct Grant {
     access_token: String,
     id_token: String,
+    #[serde(default)]
+    refresh_token: String,
+    #[serde(default)]
+    expires_in: u64,
     #[serde(default)]
     scope: String,
 }
@@ -137,34 +149,73 @@ fn verify(grant: &Grant, keys: &JwkSet, id: &str, nonce: &str) -> Result<String>
     Ok(claims.sub)
 }
 
-pub(super) async fn login(http: &Client) -> Result<String> {
-    let dir = std::path::PathBuf::from(std::env::var_os("HOME").context("HOME missing")?)
-        .join(".config/syl");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
-    let path = dir.join("chatgpt-poc.json");
-    let save = |r: &Registration| -> Result<()> {
-        let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
-        serde_json::to_writer(tmp.as_file_mut(), r)?;
-        tmp.persist(&path)?;
-        Ok(())
-    };
-    let mut reg: Registration = match fs::read(&path) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).context("Invalid Syl ChatGPT registration file")?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let r = Registration {
+struct Store {
+    _lock: fs::File,
+    path: std::path::PathBuf,
+    reg: Registration,
+}
+impl Store {
+    async fn open() -> Result<Self> {
+        tokio::task::spawn_blocking(|| {
+            let dir = std::path::PathBuf::from(std::env::var_os("HOME").context("HOME missing")?)
+                .join(".config/syl");
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)?;
+            Self::at(&dir)
+        })
+        .await?
+    }
+    fn at(dir: &std::path::Path) -> Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(dir.join("chatgpt.lock"))?;
+        lock.lock()?;
+        let path = dir.join("chatgpt.json");
+        let legacy = dir.join("chatgpt-poc.json");
+        let source = if !path.try_exists()? && legacy.try_exists()? {
+            legacy.as_path()
+        } else {
+            path.as_path()
+        };
+        let reg = match fs::read(source) {
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).context("Invalid Syl ChatGPT registration file")?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Registration {
                 host: uuid::Uuid::new_v4().urn().to_string(),
                 account: None,
-            };
-            save(&r)?;
-            r
+                session: None,
+            },
+            Err(e) => return Err(e.into()),
+        };
+        let store = Self {
+            _lock: lock,
+            path,
+            reg,
+        };
+        if !store.path.try_exists()? {
+            store.save()?;
         }
-        Err(e) => return Err(e.into()),
-    };
+        Ok(store)
+    }
+    fn save(&self) -> Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
+        serde_json::to_writer(tmp.as_file_mut(), &self.reg)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(&self.path)?;
+        Ok(())
+    }
+}
+pub async fn login(http: &Client, persist: bool) -> Result<String> {
+    let mut store = Store::open().await?;
+    let reg = &mut store.reg;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let redirect = format!(
         "http://127.0.0.1:{}/auth/callback",
@@ -193,9 +244,7 @@ pub(super) async fn login(http: &Client) -> Result<String> {
         url.query_pairs_mut()
             .append_pair("agent_name_hint", "Sylphrena");
     }
-    eprintln!(
-        "Continue with ChatGPT in your browser. This demo uses your ChatGPT plan for two inference requests."
-    );
+    eprintln!("Continue with ChatGPT in your browser. Eligible requests use your ChatGPT plan.");
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -211,7 +260,7 @@ pub(super) async fn login(http: &Client) -> Result<String> {
     }
     let (id, code) = timeout(Duration::from_secs(300), listen(listener, &state, prior))
         .await
-        .context("Sign-in expired. Run syl chatgpt-poc again.")??;
+        .context("Sign-in expired. Try signing in again.")??;
     let grant: Grant = http
         .post(format!("{ISSUER}/api/accounts/oauth/token"))
         .form(&[
@@ -240,7 +289,18 @@ pub(super) async fn login(http: &Client) -> Result<String> {
         "Different ChatGPT account"
     );
     reg.account = Some((id, sub));
-    save(&reg)?;
+    if persist {
+        ensure!(
+            !grant.refresh_token.is_empty() && grant.expires_in > 0,
+            "No renewable ChatGPT grant"
+        );
+        reg.session = Some(Session {
+            access_token: grant.access_token.clone(),
+            refresh_token: grant.refresh_token,
+            expires: now() + grant.expires_in,
+        });
+    }
+    store.save()?;
     eprintln!("Using your ChatGPT plan. Manage usage in ChatGPT settings.");
     Ok(grant.access_token)
 }
@@ -284,4 +344,176 @@ async fn ignores_stray_callback() {
         assert_eq!(r.status(), status);
     }
     assert_eq!(task.await.unwrap().unwrap().1, "ok");
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+const SIGN_IN: &str = "Sign in with 'syl login chatgpt' first";
+#[derive(Deserialize)]
+struct Refresh {
+    access_token: String,
+    expires_in: u64,
+    refresh_token: Option<String>,
+    scope: Option<String>,
+}
+pub(super) async fn token(rejected: Option<String>) -> Result<String> {
+    // Let an in-flight rotation finish and persist even if the caller cancels.
+    tokio::spawn(async move {
+        let mut store = Store::open().await?;
+        renew(
+            &mut store,
+            rejected,
+            &format!("{ISSUER}/api/accounts/oauth/token"),
+        )
+        .await
+    })
+    .await?
+}
+
+async fn renew(store: &mut Store, rejected: Option<String>, endpoint: &str) -> Result<String> {
+    let session = store.reg.session.as_mut().context(SIGN_IN)?;
+    if session.expires > now() + 90 && rejected.as_ref() != Some(&session.access_token) {
+        return Ok(session.access_token.clone());
+    }
+    let id = &store.reg.account.as_ref().context(SIGN_IN)?.0;
+    let response = super::client()?
+        .post(endpoint)
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", id),
+            ("refresh_token", &session.refresh_token),
+            ("resource", API),
+        ])
+        .send()
+        .await?;
+    if response.status().is_client_error() && response.status() != 429 {
+        anyhow::bail!("ChatGPT session could not be renewed. Run syl login chatgpt")
+    }
+    let grant: Refresh = response.error_for_status()?.json().await?;
+    ensure!(
+        grant.scope.as_ref().is_none_or(|s| s
+            .split_whitespace()
+            .any(|x| x == "chatgpt.tokens.use.direct")),
+        "ChatGPT plan use is disabled"
+    );
+    ensure!(
+        !grant.access_token.is_empty() && grant.expires_in > 0,
+        "Invalid renewed grant"
+    );
+    session.access_token = grant.access_token.clone();
+    if let Some(t) = grant.refresh_token.filter(|t| !t.is_empty()) {
+        session.refresh_token = t;
+    }
+    session.expires = now() + grant.expires_in;
+    store.save()?;
+    Ok(grant.access_token)
+}
+pub async fn command(action: &str) -> Result<()> {
+    let http = super::client()?;
+    if action == "login" {
+        login(&http, true).await?;
+        return Ok(());
+    }
+    let mut store = Store::open().await?;
+    let Some(session) = store.reg.session.take() else {
+        println!("ChatGPT signed out");
+        return Ok(());
+    };
+    if action == "auth-status" {
+        println!(
+            "ChatGPT registration saved. Access token expires in {} seconds. Refresh is automatic.",
+            session.expires.saturating_sub(now())
+        );
+        return Ok(());
+    }
+    ensure!(action == "logout", "Unknown authentication command");
+    let id = &store.reg.account.as_ref().context(SIGN_IN)?.0;
+    let mut confirmed = false;
+    for delay in [0, 1, 2] {
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        let r = http
+            .post(format!("{ISSUER}/api/accounts/oauth/revoke"))
+            .timeout(Duration::from_secs(8))
+            .form(&[
+                ("token", session.refresh_token.as_str()),
+                ("token_type_hint", "refresh_token"),
+                ("client_id", id),
+            ])
+            .send()
+            .await;
+        if let Ok(resp) = r {
+            if resp.status() == 200 {
+                confirmed = true;
+                break;
+            }
+            if resp.status().is_client_error() {
+                break;
+            }
+        }
+    }
+    store.save()?;
+    println!("Signed out locally.");
+    if !confirmed {
+        eprintln!("Remote revocation was not confirmed. Disconnect Sylphrena in ChatGPT settings.")
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn renewal_rotates_once_and_persists_privately() {
+    use std::os::unix::fs::PermissionsExt;
+    use wiremock::{
+        matchers::{body_string_contains, method},
+        Mock, MockServer, ResponseTemplate,
+    };
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_string_contains("refresh_token=old"))
+        .and(body_string_contains("client_id=client"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token":"updated","refresh_token":"replacement","expires_in":3600
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("chatgpt-poc.json"),
+        r#"{"host":"test","account":["client","subject"]}"#,
+    )
+    .unwrap();
+    let mut store = Store::at(dir.path()).unwrap();
+    assert_eq!(store.reg.host, "test");
+    assert!(renew(&mut store, None, &server.uri()).await.is_err());
+    store.reg.session = Some(Session {
+        access_token: "expired".into(),
+        refresh_token: "old".into(),
+        expires: 0,
+    });
+    assert_eq!(
+        renew(&mut store, None, &server.uri()).await.unwrap(),
+        "updated"
+    );
+    drop(store);
+    let mut reopened = Store::at(dir.path()).unwrap();
+    assert_eq!(
+        fs::metadata(&reopened.path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        reopened.reg.session.as_ref().unwrap().refresh_token,
+        "replacement"
+    );
+    // A late 401 for the previous access token must not rotate the new one.
+    assert_eq!(
+        renew(&mut reopened, Some("expired".into()), &server.uri())
+            .await
+            .unwrap(),
+        "updated"
+    );
 }

@@ -97,6 +97,7 @@ fn default_bar_data() -> BarData {
         output_tokens: 1_234,
         tokens_per_min: 30_000.0,
         tpm_limit: 60_000.0,
+        subscription: false,
         cost_usd: 0.1234,
         cpu_pct: 12.5,
         mem_mb: 256,
@@ -260,4 +261,11 @@ fn tmux_wrap_kitty_apc_has_four_esc() {
     let payload = &wrapped[prefix.len()..wrapped.len() - suffix.len()];
     let esc_count = payload.iter().filter(|&&b| b == 0x1b).count();
     assert_eq!(esc_count, 4, "2 ESC in Kitty APC → 4 ESC in wrapped payload");
+}
+
+#[test]
+fn subscription_bar_omits_anthropic_prices() {
+    let data = BarData { subscription: true, width: 160, ..default_bar_data() };
+    let bar = make_bar(&data, &DARK);
+    assert!(bar.contains("ChatGPT plan") && !bar.contains('$'));
 }

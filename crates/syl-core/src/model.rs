@@ -1,6 +1,6 @@
 //! The seam between the agent loop and a model provider.
 //!
-//! Only Anthropic is implemented. The loop, compaction and `dispatch_agent`
+//! The loop, compaction and `dispatch_agent`
 //! talk to a `ModelAdapter`, so another provider can be added later without
 //! touching them.
 use std::sync::Arc;
@@ -69,4 +69,29 @@ impl ModelAdapter for AnthropicAdapter {
             on_delta,
         ))
     }
+}
+
+/// Shared by terminal, headless and ACP. Never switch billing providers on failure.
+pub async fn connect(
+    config: &mut AppConfig,
+    http: reqwest::Client,
+    state: Arc<SharedState>,
+) -> anyhow::Result<Arc<dyn ModelAdapter>> {
+    let adapter: Arc<dyn ModelAdapter> = match config.provider.as_str() {
+        "anthropic" => Arc::new(AnthropicAdapter::new(http, state.clone())),
+        "chatgpt" => {
+            let provider = crate::chatgpt::ChatGptAdapter::new(config.timeout_ms)?;
+            let models = provider.models().await?;
+            if config.model.is_empty() {
+                config.model = models[0].id.clone();
+            }
+            anyhow::ensure!(models.iter().any(|m| m.id == config.model),
+                "Model {} is unavailable on this ChatGPT plan. Try --model {}", config.model, models[0].id);
+            *state.available_models.lock().unwrap() = models;
+            Arc::new(provider)
+        }
+        other => anyhow::bail!("Unknown provider {other:?}. Choose anthropic or chatgpt."),
+    };
+    *state.current_model.lock().unwrap() = config.model.clone();
+    Ok(adapter)
 }
