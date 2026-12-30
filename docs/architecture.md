@@ -64,7 +64,13 @@ Session commands (`NewSession`, `LoadSession(id)`, `Fork { at }`, `SetSessionNam
 
 The TUI is the first client. It renders events and never calls into the loop. Slash commands still read and edit `SharedState` directly, but only between turns. `show_image` is split in two: the core tool checks that the file exists, and the TUI draws it when it sees the successful `ToolCallFinished`.
 
-Model calls go through the `ModelAdapter` trait (`crates/syl-core/src/model.rs`). `AnthropicAdapter` wraps `call_with_retry_shared` and is the only implementation. The loop, compaction and subagents all use the adapter.
+Model calls go through the `ModelAdapter` trait (`crates/syl-core/src/model.rs`). The terminal, print and ACP clients call `model::connect`. The agent loop, compaction, permission reviewer and subagents share the selected adapter. `AnthropicAdapter` wraps `call_with_retry_shared`. `ChatGptAdapter` handles direct ChatGPT plan inference.
+
+### ChatGPT plan
+
+`chatgpt/auth.rs` uses browser OAuth with a loopback listener, PKCE, state and nonce. It verifies the ID token against OpenAI’s signing keys and binds the issued client ID to the verified subject. A separate file lock serializes sign-in, refresh and logout. Atomic replacements keep tokens in a mode-0600 file outside the session log. Access tokens refresh near expiry or once after a 401. Logout clears local tokens under lock and then requests remote revocation. Browser consent and revocation happen outside the lock. A registration revision prevents an old sign-in from overwriting a newer login or logout.
+
+`chatgpt/mod.rs` discovers visible models through `/v1/models`, then posts streaming `store: false` requests to `/v1/responses`. Each request carries the current instructions, history and allowed function tools in the `syl` namespace. The adapter replays call IDs, tool results and encrypted reasoning. Only complete, advertised calls reach the existing tool dispatcher. Permissions, local MCP servers, checkpointing and sandbox execution stay in Syl. Usage totals exclude cached input from the uncached count. There is no fallback to a different provider.
 
 `crates/syl-core/tests/agent_e2e.rs` drives the core with a wiremock model and a stand-in `podman` script (`Container::with_podman`), with no TTY, and asserts on the event stream.
 
@@ -72,7 +78,7 @@ Model calls go through the `ModelAdapter` trait (`crates/syl-core/src/model.rs`)
 
 ## Model Discovery
 
-At startup Syl fetches the available model list from the Anthropic API (5-second timeout), replacing the static fallback list in `SharedState::available_models`.
+For Anthropic, the terminal fetches the available model list from the Anthropic API (5-second timeout), replacing the static fallback list in `SharedState::available_models`.
 
 ```
 GET https://api.anthropic.com/v1/models

@@ -101,7 +101,9 @@ fi
 echo
 echo -e "${BOLD}API Configuration${RESET}\n"
 
-if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+if [ "${SYL_PROVIDER:-anthropic}" = chatgpt ]; then
+  info "Sign in after installation with syl login chatgpt"
+elif [ -n "${ANTHROPIC_API_KEY:-}" ]; then
   key_preview="${ANTHROPIC_API_KEY:0:10}...${ANTHROPIC_API_KEY: -4}"
   pass "ANTHROPIC_API_KEY is set ($key_preview)"
 else

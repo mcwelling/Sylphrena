@@ -97,14 +97,15 @@ async fn every_run_starts_afresh_and_nothing_is_left_behind() {
     script(
         &exe,
         "#!/bin/sh\ntest -e junk && { echo 'not reset' >&2; exit 1; }\ntest -e .syl/memory/mine.md && { echo 'memory not reset' >&2; exit 1; }\n\
-         prompt=$(cat)\ntouch junk; echo mine > .syl/memory/mine.md\n\
+         case \"$*\" in *'--provider chatgpt --model test-model'*) ;; *) exit 1;; esac\nprompt=$(cat)\ntouch junk; echo mine > .syl/memory/mine.md\n\
          case \"$*\" in *--no-memory*) ;; *) test -e .syl/memory/planted.md || test -e .syl/memory/tracked.md || cp .syl/memory/hint.md a.txt; esac\n\
          test \"$prompt\" = 'answer it' || exit 1\n\
          git -c user.name=t -c user.email=t@example.com commit -qam mess\n\
          echo '{\"type\":\"usage\",\"request\":{\"input_tokens\":10,\"output_tokens\":1}}'\n",
     );
     let bin = podman.clone();
-    let scratch = Scratch::new(&project, &scratch_dir, &exe, Some(&home), Duration::from_secs(30), move |dir, _| {
+    let cli = syl_core::config::parse_cli_args(&["--provider", "chatgpt", "--model", "test-model"]);
+    let scratch = Scratch::new(&project, &scratch_dir, &exe, Some(&home), Duration::from_secs(30), &cli, move |dir, _| {
         syl_core::container::for_project(dir).with_podman(bin).with_workdir(dir.to_string_lossy().into_owned())
     })
     .unwrap();
@@ -114,6 +115,8 @@ async fn every_run_starts_afresh_and_nothing_is_left_behind() {
     let results = tmp.path().join("results.jsonl");
     let runs = run_all(&tasks, &[head], &scratch, &CancellationToken::new(), &results).await.unwrap();
 
+    assert!(report(&runs).contains("ChatGPT plan"));
+    assert!(!report(&runs).contains('$'));
     let got: Vec<_> = runs.iter().map(|r| (r.memory, r.outcome.passed, r.outcome.broke.clone(), r.outcome.requests)).collect();
     let with = (true, true, None, 1);
     let without = (false, false, None, 1);

@@ -1647,9 +1647,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
+ "eventsource-stream",
  "futures-util",
  "hex",
+ "jsonwebtoken",
  "libc",
+ "rand",
  "regex",
  "reqwest",
  "rusqlite",
@@ -1665,6 +1668,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "uuid",
  "wiremock",
 ]
 
@@ -1673,17 +1677,13 @@ name = "syl-rs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64",
  "crossterm",
  "eventsource-stream",
  "futures-util",
- "jsonwebtoken",
- "rand",
  "reqwest",
  "rustyline",
  "serde",
  "serde_json",
- "sha2",
  "syl-container",
  "syl-core",
  "tempfile",
@@ -1692,7 +1692,6 @@ dependencies = [
  "toml",
  "tracing",
  "unicode-width 0.2.3",
- "uuid",
  "wiremock",
 ]
 

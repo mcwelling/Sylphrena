@@ -91,6 +91,7 @@ pub struct Outcome {
     pub broke: Option<String>,
     pub usage: Usage,
     pub cost_usd: f64,
+    pub subscription: bool,
     pub requests: usize,
     /// Times a memory was opened.
     pub opened: usize,
@@ -119,7 +120,7 @@ pub fn count_event(line: &str, model: &str, out: &mut Outcome) {
                 cache_read_tokens: n("cache_read_tokens"),
                 cache_write_tokens: n("cache_write_tokens"),
             };
-            out.cost_usd += compute_cost_usd(&u, model);
+            if !out.subscription { out.cost_usd += compute_cost_usd(&u, model); }
             out.usage.input_tokens += u.input_tokens;
             out.usage.output_tokens += u.output_tokens;
             out.usage.cache_read_tokens += u.cache_read_tokens;
@@ -149,6 +150,7 @@ pub fn chance(only_with: usize, only_without: usize) -> f64 {
 
 /// The result, as a table and a sentence.
 pub fn report(runs: &[Run]) -> String {
+    let subscription = runs.iter().any(|r| r.outcome.subscription);
     let mut names: Vec<&str> = Vec::new();
     for r in runs {
         if !names.contains(&r.task.as_str()) {
@@ -164,7 +166,8 @@ pub fn report(runs: &[Run]) -> String {
         let n = of.len();
         let passed = of.iter().filter(|o| o.passed).count();
         let mean = |f: &dyn Fn(&Outcome) -> f64| if n == 0 { 0.0 } else { of.iter().map(|o| f(o)).sum::<f64>() / n as f64 };
-        format!("{passed}/{n} passed, ${:.3}, {:.0} requests, {:.0}s", mean(&|o| o.cost_usd), mean(&|o| o.requests as f64), mean(&|o| o.seconds as f64))
+        let price = if subscription { "ChatGPT plan".to_string() } else { format!("${:.3}", mean(&|o| o.cost_usd)) };
+        format!("{passed}/{n} passed, {price}, {:.0} requests, {:.0}s", mean(&|o| o.requests as f64), mean(&|o| o.seconds as f64))
     };
     let mut out = String::from("Per run, on average:\n");
     for t in names.iter().map(|t| Some(*t)).chain([None]) {
@@ -200,7 +203,10 @@ pub fn report(runs: &[Run]) -> String {
         out.push_str(&format!("\n\nLeft out, because the run itself broke:\n{}", broke.join("\n")));
     }
     let opened: usize = runs.iter().map(|r| r.outcome.opened).sum();
-    out.push_str(&format!("\nMemories were opened {opened} time(s). Total cost: about ${:.2}.", runs.iter().map(|r| r.outcome.cost_usd).sum::<f64>()));
+    out.push_str(&format!("\nMemories were opened {opened} time(s)."));
+    if !subscription {
+        out.push_str(&format!(" Total cost: about ${:.2}.", runs.iter().map(|r| r.outcome.cost_usd).sum::<f64>()));
+    }
     out
 }
 
@@ -211,6 +217,7 @@ pub struct Scratch {
     store: MemoryStore,
     memories: Vec<Memory>,
     exe: PathBuf,
+    provider: String,
     model: String,
     timeout: Duration,
 }
@@ -223,6 +230,7 @@ impl Scratch {
         exe: &Path,
         user_dir: Option<&Path>,
         timeout: Duration,
+        cli: &CliArgs,
         container: impl FnOnce(&Path, &AppConfig) -> Container,
     ) -> Result<Self> {
         // Only the user's: the clone holds their code, and sessions.
@@ -254,7 +262,7 @@ impl Scratch {
         if let Ok(config) = std::fs::read_to_string(project.join(".syl/config.toml")) {
             std::fs::write(syl.join("config.toml"), config)?;
         }
-        let config = build_config(&CliArgs::default(), &syl);
+        let config = build_config(cli, &syl);
         if !config.memory {
             bail!("memory is turned off in config.toml, so there is nothing to compare");
         }
@@ -268,6 +276,7 @@ impl Scratch {
             store: MemoryStore::new(dir, user_dir),
             memories,
             exe: exe.to_path_buf(),
+            provider: config.provider,
             model: config.model,
             timeout,
             dir: dir.to_path_buf(),
@@ -301,7 +310,7 @@ impl Scratch {
 
     pub async fn run(&self, task: &Task, commit: &str, memory: bool, cancel: &CancellationToken) -> Outcome {
         let start = std::time::Instant::now();
-        let mut out = Outcome::default();
+        let mut out = Outcome { subscription: self.provider == "chatgpt", ..Outcome::default() };
         let result = tokio::select! {
             r = tokio::time::timeout(self.timeout, self.attempt(task, commit, memory, cancel, &mut out)) => r,
             _ = cancel.cancelled() => Ok(Err(anyhow::anyhow!("stopped"))),
@@ -329,7 +338,10 @@ impl Scratch {
     async fn attempt(&self, task: &Task, commit: &str, memory: bool, cancel: &CancellationToken, out: &mut Outcome) -> Result<bool> {
         self.reset(commit, cancel).await?;
         let mut cmd = tokio::process::Command::new(&self.exe);
-        cmd.args(["--output", "json"]);
+        cmd.args(["--output", "json", "--provider", &self.provider]);
+        if !self.model.is_empty() {
+            cmd.args(["--model", &self.model]);
+        }
         if !memory {
             cmd.arg("--no-memory");
         }
@@ -387,7 +399,9 @@ pub async fn run_eval(cli: &CliArgs) -> Result<i32> {
         tasks.runs = n;
     }
     let project = std::env::current_dir()?;
-    let user_dir = build_config(cli, &project.join(".syl")).user_dir;
+    let config = build_config(cli, &project.join(".syl"));
+    let user_dir = config.user_dir;
+    let billing = if config.provider == "chatgpt" { "This uses your ChatGPT plan." } else { "This uses your API key and costs money." };
     // Each task's start, fixed now: the scratch clone's HEAD moves.
     let mut commits = Vec::new();
     for t in &tasks.tasks {
@@ -401,7 +415,7 @@ pub async fn run_eval(cli: &CliArgs) -> Result<i32> {
     let total = tasks.tasks.len() * tasks.runs * 2;
     println!(
         "{} task(s), {} time(s) each with memory ({count} memories) and without: {total} runs of the agent, each up to {} minutes. \
-         This uses your API key and costs money.",
+         {billing}",
         tasks.tasks.len(),
         tasks.runs,
         tasks.timeout_minutes
@@ -421,7 +435,7 @@ pub async fn run_eval(cli: &CliArgs) -> Result<i32> {
     let stamp = syl_core::session::new_session_id();
     let dir = std::env::temp_dir().join(format!("syl-memory-eval-{stamp}"));
     let timeout = Duration::from_secs(tasks.timeout_minutes.max(1) * 60);
-    let scratch = match Scratch::new(&project, &dir, &std::env::current_exe()?, user_dir.as_deref(), timeout, crate::headless::container_for) {
+    let scratch = match Scratch::new(&project, &dir, &std::env::current_exe()?, user_dir.as_deref(), timeout, cli, crate::headless::container_for) {
         Ok(s) => s,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&dir);
@@ -465,13 +479,14 @@ pub async fn run_all(tasks: &Tasks, commits: &[String], scratch: &Scratch, cance
                     (None, true) => "passed".into(),
                     (None, false) => "failed".into(),
                 };
-                println!("{} · round {} · memory {} · {word} · ${:.3} · {}s", task.name, round + 1, if memory { "on" } else { "off" }, o.cost_usd, o.seconds);
+                let price = if o.subscription { "ChatGPT plan".to_string() } else { format!("${:.3}", o.cost_usd) };
+                println!("{} · round {} · memory {} · {word} · {price} · {}s", task.name, round + 1, if memory { "on" } else { "off" }, o.seconds);
                 writeln!(
                     log,
                     "{}",
                     json!({
                         "task": task.name, "commit": commits[i], "round": round + 1, "memory": memory, "passed": o.passed, "broke": o.broke,
-                        "cost_usd": o.cost_usd, "requests": o.requests, "memories_opened": o.opened, "seconds": o.seconds,
+                        "provider": scratch.provider, "cost_usd": (!o.subscription).then_some(o.cost_usd), "requests": o.requests, "memories_opened": o.opened, "seconds": o.seconds,
                         "input_tokens": o.usage.input_tokens, "output_tokens": o.usage.output_tokens,
                         "cache_read_tokens": o.usage.cache_read_tokens, "cache_write_tokens": o.usage.cache_write_tokens,
                     })

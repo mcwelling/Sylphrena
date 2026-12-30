@@ -1,5 +1,5 @@
 //! Narrow subscription smoke test. No project prompts, tools or session state.
-mod auth;
+use syl_core::chatgpt::auth;
 use anyhow::{ensure, Context, Result};
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
@@ -215,7 +215,7 @@ async fn run_inner() -> Result<()> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(120))
         .build()?;
-    let token = auth::login(&http).await?;
+    let token = auth::login(&http,false).await?;
     let sandbox = tokio::task::spawn_blocking(Sandbox::start).await??;
     Session {
         http: &http,

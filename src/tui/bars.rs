@@ -59,6 +59,7 @@ pub struct BarData {
     /// Configured TPM budget (0 = unlimited).
     pub tpm_limit: f64,
     /// Estimated cumulative cost in USD.
+    pub subscription: bool,
     pub cost_usd: f64,
     /// Container CPU usage (0–100).
     pub cpu_pct: f64,
@@ -80,6 +81,7 @@ impl Default for BarData {
             output_tokens: 0,
             tokens_per_min: 0.0,
             tpm_limit: 0.0,
+            subscription: false,
             cost_usd: 0.0,
             cpu_pct: 0.0,
             mem_mb: 0,
@@ -160,7 +162,7 @@ pub fn make_bar(data: &BarData, p: &Palette) -> String {
         cy = p.cy,
         wh = p.wh,
     );
-    let cost = format!("{ye}${:.4}{r}", data.cost_usd, ye = p.ye);
+    let cost = if data.subscription { "ChatGPT plan".to_string() } else { format!("{ye}${:.4}{r}", data.cost_usd, ye = p.ye) };
     let tpm = (data.tpm_limit > 0.0).then(|| {
         let ratio = (data.tokens_per_min / data.tpm_limit).clamp(0.0, 1.0);
         let c = if ratio > 0.8 { p.ur } else if ratio > 0.5 { p.uy } else { p.ug };

@@ -21,7 +21,7 @@ use crate::agent::{self, Agent, AgentCommand, AgentEvent, Mode, SessionPaths, Se
 use crate::api::types::{ContentBlock, ImageSource, MessageContent, StopReason};
 use crate::config::AppConfig;
 use crate::control::PermissionAnswer;
-use crate::model::AnthropicAdapter;
+use crate::model::connect;
 use crate::session::EntryKind;
 use crate::shared::SharedState;
 
@@ -415,8 +415,8 @@ impl Server {
         let container = self.container_for(&cwd, &config).await?;
 
         let state = SharedState::new();
-        *state.current_model.lock().unwrap() = config.model.clone();
-        let model = Arc::new(AnthropicAdapter::new(self.opts.http.clone(), state.clone()));
+        let model = connect(&mut config, self.opts.http.clone(), state.clone()).await
+            .map_err(|e| RpcError::new(code::INTERNAL, e.to_string()))?;
         let paths = SessionPaths::for_project(&cwd);
         let sessions_dir = paths.sessions_dir.clone();
         let mut handle = agent::spawn(Agent {

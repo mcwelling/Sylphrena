@@ -28,3 +28,5 @@ pub mod workspace;
 
 pub use agent::{AgentCommand, AgentEvent, AgentHandle, SessionStart, TurnEnd};
 pub use syl_container as container;
+
+pub mod chatgpt;

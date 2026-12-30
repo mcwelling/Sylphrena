@@ -71,6 +71,7 @@ pub fn supports_manual_thinking(model: &str) -> bool {
 /// Merged runtime configuration (CLI > env > file > default).
 #[derive(Debug, Clone)]
 pub struct AppConfig {
+    pub provider: String,
     pub model: String,
     pub rate_limit: u64,
     pub theme: String,
@@ -228,6 +229,7 @@ impl ContainerConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         AppConfig {
+            provider: "anthropic".into(),
             model: DEFAULT_MODEL.to_string(),
             rate_limit: DEFAULT_RATE_LIMIT,
             theme: "dark".to_string(),
@@ -365,6 +367,7 @@ fn load_toml_config(path: &Path) -> (FileConfig, Option<String>, Vec<String>) {
 /// CLI argument parser. Mirrors parse-cli-args in syl.bb.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct CliArgs {
+    pub provider: Option<String>,
     pub model: Option<String>,
     pub timeout: Option<u64>,
     pub thinking: Option<u64>,
@@ -403,7 +406,7 @@ pub struct CliArgs {
 /// Flags the parser knows, so `-p` can tell a prompt that starts with `-`
 /// from the next flag.
 const FLAGS: &[&str] = &[
-    "--model", "--timeout", "--thinking", "--rate-limit", "--image", "--continue", "-c", "--resume", "--fresh",
+    "--provider", "--model", "--timeout", "--thinking", "--rate-limit", "--image", "--continue", "-c", "--resume", "--fresh",
     "--no-banner", "--light", "--no-memory", "--runs", "--yes", "--help", "-h", "-p", "--print", "--output", "--plan",
 ];
 
@@ -412,6 +415,13 @@ pub fn parse_cli_args(args: &[&str]) -> CliArgs {
     let mut i = 0;
     while i < args.len() {
         match args[i] {
+            "--provider" => {
+                match args.get(i+1) {
+                    Some(&p) if matches!(p, "chatgpt" | "anthropic") => out.provider = Some(p.to_string()),
+                    _ => out.errors.push("--provider expects chatgpt or anthropic".into()),
+                }
+                i+=2;
+            }
             "--model" => {
                 if i + 1 < args.len() {
                     out.model = Some(args[i + 1].to_string());
@@ -596,12 +606,19 @@ pub fn build_config(cli: &CliArgs, syl_dir: &Path) -> AppConfig {
     let (file, config_error, config_warnings) = load_toml_config(&toml_path);
     let mut cfg = AppConfig { config_error, config_warnings, ..AppConfig::default() };
 
+    // Only user-controlled settings may change which service receives project data.
+    if let Some(provider) = cli.provider.clone().or_else(|| std::env::var("SYL_PROVIDER").ok()) {
+        cfg.provider = provider;
+    }
+    if cfg.provider == "chatgpt" {
+        cfg.model.clear(); // Resolve the account default after discovery.
+    }
     // model
     if let Some(v) = cli
         .model
         .clone()
         .or_else(|| std::env::var("SYL_MODEL").ok())
-        .or(file.model)
+        .or(file.model.filter(|m| cfg.provider != "chatgpt" || !m.starts_with("claude-")))
     {
         cfg.model = v;
     }
@@ -756,7 +773,9 @@ pub fn build_config(cli: &CliArgs, syl_dir: &Path) -> AppConfig {
     cfg.container = file.container;
 
     // API key from environment
-    cfg.api_key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
+    if cfg.provider == "anthropic" {
+        cfg.api_key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
+    }
 
     cfg
 }

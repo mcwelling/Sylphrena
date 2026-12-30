@@ -55,7 +55,7 @@ pub async fn review(
     cancel: CancellationToken,
 ) -> Review {
     let config = AppConfig {
-        model: reviewer.model.clone(),
+        model: if base.provider == "chatgpt" && reviewer.model.starts_with("claude-") { base.model.clone() } else { reviewer.model.clone() },
         max_tokens: 300,
         thinking_budget: None,
         tools: false,

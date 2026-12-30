@@ -1501,7 +1501,9 @@ async fn run_subagent(
     cancel: &CancellationToken,
 ) -> Result<SubagentReply, String> {
     let parent = call.parent;
-    let model = def.model.clone().unwrap_or_else(|| call.model.to_string());
+    let model = def.model.clone()
+        .filter(|m| agent.config.provider != "chatgpt" || !m.starts_with("claude-"))
+        .unwrap_or_else(|| call.model.to_string());
     let name = def.name.clone();
     if cancel.is_cancelled() {
         return Err(CANCELLED.to_string());
@@ -1578,7 +1580,9 @@ async fn run_subagent(
             }
             AgentEvent::PermissionDecided { .. } => send(e),
             AgentEvent::Usage { ref request, .. } => {
-                *agent.state.subagent_cost_usd.lock().unwrap() += crate::pricing::compute_cost_usd(request, &model);
+                if agent.config.provider == "anthropic" {
+                    *agent.state.subagent_cost_usd.lock().unwrap() += crate::pricing::compute_cost_usd(request, &model);
+                }
                 send(wrap(e));
             }
             AgentEvent::ToolCallStarted { .. } | AgentEvent::ToolCallFinished { .. } | AgentEvent::Notice { .. } => send(wrap(e)),

@@ -15,7 +15,7 @@ use syl_core::checkpoint::Checkpoints;
 use syl_core::control::PermissionAnswer;
 use syl_core::api::types::StopReason;
 use syl_core::config::{build_config, parse_cli_args, AppConfig};
-use syl_core::model::AnthropicAdapter;
+use syl_core::model::connect;
 use syl_core::session::{find_session, one_line, SessionInfo};
 use syl_core::memory::MemoryStore;
 use syl_core::shared::SharedState;
@@ -40,12 +40,22 @@ use syl_rs::tui::{
 async fn main() -> anyhow::Result<()> {
     // 1. Parse CLI args (hand-rolled parser in config.rs)
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(raw_args.first().map(String::as_str), Some("login" | "logout" | "auth-status")) {
+        anyhow::ensure!(raw_args.len() == 2 && raw_args[1] == "chatgpt", "Usage: syl login|logout|auth-status chatgpt");
+        return syl_core::chatgpt::auth::command(&raw_args[0]).await;
+    }
     if raw_args.first().is_some_and(|s| s == "chatgpt-poc") {
         anyhow::ensure!(raw_args.len() == 1, "Usage: syl chatgpt-poc");
         return chatgpt_poc::run().await;
     }
     let arg_strs: Vec<&str> = raw_args.iter().map(|s| s.as_str()).collect();
-    let cli = parse_cli_args(&arg_strs);
+    let mut cli = parse_cli_args(&arg_strs);
+    if cli.provider.is_none() && !cli.help {
+        if let Some(p) = std::env::var_os("SYL_PROVIDER") {
+            anyhow::ensure!(p == "anthropic" || p == "chatgpt", "SYL_PROVIDER expects anthropic or chatgpt");
+            cli.provider = p.into_string().ok();
+        }
+    }
     if !cli.errors.is_empty() {
         for e in &cli.errors {
             eprintln!("syl: {e}");
@@ -54,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
         std::process::exit(2);
     }
     if cli.acp {
-        return syl_rs::headless::run_acp().await;
+        return syl_rs::headless::run_acp(cli).await;
     }
     if cli.memory_eval && !cli.help {
         std::process::exit(syl_rs::memory_eval::run_eval(&cli).await?);
@@ -118,7 +128,7 @@ async fn main() -> anyhow::Result<()> {
 
     // 6. Shared state: the core's, and the terminal's own
     let state = SharedState::new();
-    *state.current_model.lock().unwrap() = config.model.clone();
+    let model = connect(&mut config, http.clone(), state.clone()).await?;
     let tui = TuiState::new();
 
     // 6b. Which session to start in: resolved before the slow container
@@ -158,7 +168,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // 11. Fetch available models (5 s timeout; static fallback already in state)
-    {
+    if config.provider == "anthropic" {
         let models = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             syl_core::api::models::fetch_models(&http, &config),
@@ -179,7 +189,6 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // 12. Start the agent
-    let model = Arc::new(AnthropicAdapter::new(http.clone(), state.clone()));
     let mut handle = agent::spawn(Agent {
         config: config.clone(),
         state: state.clone(),
@@ -276,7 +285,9 @@ fn print_help() {
          \x20      syl acp                                    Agent Client Protocol agent on stdio (for Zed, Bondsmith)\n\
          \x20      syl memory-eval <tasks.toml> [--runs <n>] [--yes]   compare runs with and without memory\n\n\
          Options:\n  \
-         --model <name>      Override model (default: claude-opus-5-5)\n  \
+         --provider <name>   anthropic (default) or chatgpt\n  \
+         syl login|logout|auth-status chatgpt\n  \
+         --model <name>      Override provider model\n  \
          --rate-limit <n>    TPM budget  (default: 60000)\n  \
          --timeout <secs>    Request timeout in seconds  (default: 120)\n  \
          --thinking <n>      Thinking budget in tokens\n  \
@@ -331,7 +342,7 @@ fn draw_bars(tui: &TuiState, state: &SharedState, config: &AppConfig, model: &st
 
     let (input_tokens, output_tokens, cost_usd) = {
         let tok = state.session_tokens.lock().unwrap();
-        let cost = syl_core::pricing::compute_cost_usd(&tok, model) + *state.subagent_cost_usd.lock().unwrap();
+        let cost = if config.provider == "chatgpt" { 0.0 } else { syl_core::pricing::compute_cost_usd(&tok, model) + *state.subagent_cost_usd.lock().unwrap() };
         (tok.input_tokens, tok.output_tokens, cost)
     };
 
@@ -361,7 +372,8 @@ fn draw_bars(tui: &TuiState, state: &SharedState, config: &AppConfig, model: &st
         input_tokens,
         output_tokens,
         tokens_per_min,
-        tpm_limit,
+        tpm_limit: if config.provider == "chatgpt" { 0.0 } else { tpm_limit },
+        subscription: config.provider == "chatgpt",
         cost_usd,
         cpu_pct,
         mem_mb,
@@ -1365,6 +1377,10 @@ impl Repl<'_> {
                     .map(|m| m.id.clone())
             };
 
+            if canonical.is_none() && self.config.provider == "chatgpt" {
+                self.print("[Syl] Model unavailable on this ChatGPT plan. Use /model to see choices.\r\n");
+                return None;
+            }
             let model_id = canonical.clone().unwrap_or_else(|| arg.clone());
             let note = if canonical.is_none() {
                 " \x1b[2m(not in model list — the API will validate)\x1b[0m"
