@@ -60,9 +60,11 @@ impl Mode {
     }
 }
 
-/// Tools that change files in the workspace (or Syl's workflows): denied
-/// in plan mode.
-pub const EDITING_TOOLS: &[&str] = &["edit_file", "write_file", "workflow_write", "workflow_delete"];
+/// Tools that change files in the workspace (or Syl's workflows and
+/// memories): denied in plan mode.
+pub const EDITING_TOOLS: &[&str] = &[
+    "edit_file", "write_file", "workflow_write", "workflow_delete", "memory_write", "memory_edit", "memory_delete",
+];
 
 /// Other tools plan mode refuses: they change the container itself
 /// (`env_add` installs into it), which nothing puts back after the turn.
@@ -245,7 +247,12 @@ pub fn subjects(tool: &str, input: &serde_json::Value) -> Vec<String> {
         }
         "dispatch_agent" => vec![s("source")],
         "fetch" => vec![s("url")],
-        "memory_read" | "memory_write" => vec![s("key")],
+        // A user-level memory is `user/key` as well.
+        "memory_read" | "memory_write" | "memory_edit" | "memory_delete" => match input["scope"].as_str() {
+            Some("user") => vec![s("key"), format!("user/{}", s("key"))],
+            _ => vec![s("key")],
+        },
+        "session_search" => vec![s("query")],
         "workflow_write" | "workflow_delete" | "skill" | "env_add" => vec![s("name")],
         "env_show" => vec![String::new()],
         // MCP tools: their arguments, as compact JSON.

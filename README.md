@@ -98,6 +98,7 @@ For a real sandbox test with simulated model responses and no account usage, run
 | `--continue`, `-c` | — | Continue the most recent session that has messages |
 | `--resume [id]` | — | Resume a session by id, id prefix, number from `/sessions`, or name (the most recent without one) |
 | `--fresh` | — | Nuke the container and start clean (refused while another session on the project is using it) |
+| `--no-memory` | — | Load no memories and offer no memory tools |
 | `--no-banner` | — | Skip the startup portrait |
 | `--light` | — | Light terminal colour theme |
 | `--help` | — | Show this help |
@@ -108,6 +109,7 @@ For a real sandbox test with simulated model responses and no account usage, run
 ```toml
 model      = "claude-sonnet-4-6"
 image      = "kitty"
+# memory   = false     # no memories and no memory tools here
 
 # Ask before some tool calls (optional; the last matching rule wins)
 [[permission]]
@@ -172,7 +174,11 @@ Priority: **CLI flag > environment variable > `.syl/config.toml` > default**
 | `/history` | Prompts in this session, numbered for `/fork` |
 | `/fork [n]` | Continue in a copy of this session, from just before prompt *n* |
 | `/name <name>` | Name this session |
-| `/memory [key]` | List persistent memory keys or show one |
+| `/memory [key]` | List memories or show one |
+| `/memory edit <key>`, `delete <key>`, `undo [key]` | Change a memory in `$EDITOR`, delete it, or put back the last change |
+| `/memory trust` | Review memories that came with the project before Syl uses them |
+| `/memory on`, `off`, `stats` | Use memory or not; see which memories get opened |
+| `/search <words>` | Search what you and Syl said in past sessions here |
 | `/workflow [name]` | List pipelines or run one |
 | `/log` | Last 20 lines of `.syl/syl.log` |
 | `/clear` | Start a new session (container is preserved; the old one stays in `/sessions`) |
@@ -181,7 +187,7 @@ Priority: **CLI flag > environment variable > `.syl/config.toml` > default**
 
 ## Tools
 
-Syl has these built-in tools, all running inside the container:
+Syl has these built-in tools. Commands and file changes run inside the container:
 
 | Tool | Description |
 |---|---|
@@ -192,7 +198,8 @@ Syl has these built-in tools, all running inside the container:
 | `grep` | Search contents with ripgrep (or grep in older images) |
 | `glob` | Find files by pattern, e.g. `src/**/*.rs` |
 | `ls` | List a directory |
-| `memory_read` / `memory_write` | Persistent key-value notes in `.syl/memory/*.md` |
+| `memory_read` / `memory_write` / `memory_edit` / `memory_delete` | Notes kept across sessions, in `.syl/memory/*.md` |
+| `session_search` | Search what was said in past sessions on this project |
 | `workflow_write` / `workflow_delete` | Create or remove named workflow pipelines |
 | `task` | Start a subagent in a fresh context: `explore` (read-only search), `general`, `fetch`, or your own. Several run in parallel |
 | `dispatch_agent` | Fetch a URL and process it with the `fetch` subagent (Haiku) |
@@ -201,7 +208,7 @@ Syl has these built-in tools, all running inside the container:
 | `env_check` | Run a build or test command and say whether a failure is the environment's (a missing command, header, library or runtime) or the code's, with the `env_add` that would fix it. Held to `run_bash`'s permission rules |
 | `env_add` | Install a missing tool (from mise's registry) or Debian package into the container now, and propose the change to `mise.toml` or `urithiru.toml` that would keep it. Syl shows you the diff; your files aren't changed |
 
-Read-only calls (`read_file`, `grep`, `glob`, `ls`, `memory_read`) made together run in parallel.
+Read-only calls (`read_file`, `grep`, `glob`, `ls`, `memory_read`, `session_search`) made together run in parallel.
 
 In the terminal, your messages sit on the right and Syl's replies on the left, and the conversation scrolls back in your terminal's own scrollback. Tool calls show on a single line under the status bar that each call overwrites (`✓ edit_file › src/main.rs  +3 -1`), so they don't crowd the conversation. `/tools` shows the last turn's calls in full, with output and diffs.
 
@@ -261,7 +268,22 @@ Test and push to origin.
 ```
 Run with `/workflow ship`.
 
-**Persistent memory** — Syl stores key notes across sessions in `.syl/memory/*.md`. All entries are auto-injected into every new session's system prompt so she remembers your project context, preferences, and past decisions.
+**Persistent memory** — Syl keeps notes across sessions as Markdown files, one fact each: the project's in `.syl/memory/`, and your own, for every project, in `~/.syl/memory/`.
+- A few memories load in full at the start of a conversation. Once they grow past about 2,000 tokens, Syl gets pinned ones in full and one line for each of the others, and opens those she needs.
+- Every change she makes is shown as a diff, and `/memory undo` puts it back.
+- Memories Syl didn't write here, such as ones that came with a cloned repository, aren't used until you approve them (`/memory trust`).
+- Saving a memory asks you first when she has read a web page or used an MCP tool in the conversation, and whenever it is for every project.
+
+**Does memory help on your project?** `syl memory-eval tasks.toml` runs your own tasks several times with memory and without, in a scratch clone, and compares how many pass and what they cost. It calls the model for every run, so it says how many first and asks.
+```toml
+runs = 3
+
+[[task]]
+name   = "fix-flaky-test"
+prompt = "tests/pool.rs fails now and then. Find out why and fix it."
+check  = "cargo test --test pool"   # run in the container; passes when it exits 0
+commit = "HEAD~3"                   # where to start (default: HEAD)
+```
 
 ## The Oaths
 

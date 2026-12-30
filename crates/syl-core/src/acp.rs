@@ -671,9 +671,9 @@ fn percent_decode(s: &str) -> String {
 fn tool_kind(name: &str) -> &'static str {
     match name {
         "read_file" | "show_image" | "memory_read" | "env_show" => "read",
-        "edit_file" | "write_file" | "memory_write" | "workflow_write" => "edit",
-        "workflow_delete" => "delete",
-        "grep" | "glob" | "ls" => "search",
+        "edit_file" | "write_file" | "memory_write" | "memory_edit" | "workflow_write" => "edit",
+        "workflow_delete" | "memory_delete" => "delete",
+        "grep" | "glob" | "ls" | "session_search" => "search",
         "run_bash" | "env_add" | "env_check" => "execute",
         "dispatch_agent" | "fetch" => "fetch",
         "task" => "think",
@@ -691,7 +691,8 @@ fn tool_title(name: &str, input: &Value) -> String {
         "dispatch_agent" => arg("source"),
         "fetch" => arg("url"),
         "task" => format!("{} — {}", arg("agent"), arg("description")),
-        "memory_read" | "memory_write" => arg("key"),
+        "memory_read" | "memory_write" | "memory_edit" | "memory_delete" => arg("key"),
+        "session_search" => arg("query"),
         "env_add" => arg("name"),
         _ => String::new(),
     };

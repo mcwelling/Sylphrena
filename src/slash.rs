@@ -3,8 +3,8 @@ use std::path::Path;
 use syl_container::Container;
 use syl_core::agent::AgentCommand;
 use syl_core::config::AppConfig;
+use syl_core::memory::{MemoryStore, Scope};
 use syl_core::session::{self, find_session, format_utc, list_sessions, load_entries, one_line, user_prompts};
-use syl_core::tools::memory::{list_memories, memory_read};
 use syl_core::tools::workflow::{list_workflows, load_workflow, Workflow};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +16,10 @@ pub enum SlashAction {
     Agent(AgentCommand),
     /// Run this workflow (parameters filled in), step by step.
     RunWorkflow(Workflow),
+    /// Open this memory in the user's editor.
+    EditMemory { scope: Scope, key: String },
+    /// Turn memory on or off.
+    SetMemory(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -40,7 +44,9 @@ pub struct SlashContext<'a> {
     /// The current session, once the agent has reported it.
     pub session_id: Option<&'a str>,
     pub workflow_dir: &'a Path,
-    pub memory_dir: &'a Path,
+    pub memory: &'a MemoryStore,
+    /// Whether memory is on.
+    pub memory_on: bool,
     pub log_path: &'a Path,
     pub model: &'a str,
     pub timeout_ms: u64,
@@ -74,7 +80,8 @@ Slash commands:
   /fork [n]         Continue in a copy of this session (before prompt n)
   /name <name>      Name this session
   /clear            Start a new session
-  /memory [key]     List memories or show one
+  /memory [key]     List memories or show one (/memory help: edit, delete, undo, trust ...)
+  /search <words>   Search what was said in past sessions here
   /workflow [name]  List workflows or run one
   /log              Last 20 lines of syl.log
   /exit             Exit";
@@ -221,23 +228,15 @@ Slash commands:
     }
 
     if trimmed == "/memory" || trimmed.starts_with("/memory ") {
-        let key = trimmed.strip_prefix("/memory").unwrap_or("").trim();
-        let output = if key.is_empty() {
-            let keys = list_memories(ctx.memory_dir);
-            if keys.is_empty() {
-                "No memories.".to_string()
-            } else {
-                keys.join("\n")
-            }
-        } else {
-            let content = memory_read(ctx.memory_dir, key);
-            if content.starts_with("No memory found") {
-                format!("Memory '{}' not found.", key)
-            } else {
-                content
-            }
-        };
-        return SlashResult::say(output);
+        let args = trimmed.strip_prefix("/memory").unwrap_or("").trim();
+        let (action, output) = crate::memory_cmd::memory(args, ctx.memory, ctx.memory_on, ctx.config.memory, ctx.sessions_dir);
+        return Some(SlashResult { action, output: (!output.is_empty()).then_some(output) });
+    }
+
+    if trimmed == "/search" || trimmed.starts_with("/search ") {
+        let query = trimmed.strip_prefix("/search").unwrap_or("").trim();
+        let user_dir = ctx.config.user_dir.as_deref();
+        return SlashResult::say(crate::memory_cmd::search(query, ctx.sessions_dir, ctx.memory.project_dir(), user_dir));
     }
 
     if trimmed == "/log" {

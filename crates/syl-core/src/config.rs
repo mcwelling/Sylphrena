@@ -122,6 +122,15 @@ pub struct AppConfig {
     /// Whether its scripts are trusted (see [`AppConfig::trust_project`]).
     /// Until they are, Urithiru uses its own base.
     pub devcontainer_trusted: bool,
+    /// Load memories and offer the memory tools (`memory = false`, or
+    /// `--no-memory`, turns them off).
+    pub memory: bool,
+    /// `~/.syl`: the user's own memories, the record of approved project
+    /// memories, and caches. None (as in tests) has none of them.
+    pub user_dir: Option<std::path::PathBuf>,
+    /// For a subagent: the tool that brought outside content into its
+    /// parent's session, if any (its prompt may carry it on).
+    pub outside_content: Option<String>,
     /// Tool definitions sent with the built-in ones: MCP tools and the
     /// `skill` tool, fixed for the conversation.
     pub extra_tools: std::sync::Arc<Vec<serde_json::Value>>,
@@ -150,6 +159,9 @@ impl AppConfig {
     /// agent's tools (never `task`), the main agent all but the
     /// subagent-only ones.
     pub fn tool_allowed(&self, name: &str) -> bool {
+        if !self.memory && crate::memory::TOOLS.contains(&name) {
+            return false;
+        }
         match &self.subagent {
             Some(def) => def.allows(name),
             None => !SUBAGENT_ONLY.contains(&name),
@@ -245,6 +257,9 @@ impl Default for AppConfig {
             untrusted: None,
             devcontainer: None,
             devcontainer_trusted: false,
+            memory: true,
+            user_dir: None,
+            outside_content: None,
             extra_tools: Default::default(),
             subagent: None,
             tool_choice_none: false,
@@ -271,6 +286,7 @@ struct FileConfig {
     context_window: Option<u64>,
     compact_buffer: Option<f64>,
     compact_keep_tokens: Option<u64>,
+    memory: Option<bool>,
     #[serde(default)]
     permission: Vec<crate::permissions::Rule>,
     reviewer: Option<ReviewerConfig>,
@@ -284,7 +300,7 @@ struct FileConfig {
 
 const KNOWN_KEYS: &[&str] = &[
     "model", "rate_limit", "theme", "image", "context_window", "compact_buffer", "compact_keep_tokens",
-    "permission", "reviewer", "container", "hook", "mcp",
+    "memory", "permission", "reviewer", "container", "hook", "mcp",
 ];
 
 /// `[[mcp]]` servers from `~/.syl/config.toml`, the one place a server may
@@ -363,6 +379,8 @@ pub struct CliArgs {
     pub fresh: bool,
     pub no_banner: bool,
     pub light: bool,
+    /// `--no-memory`: load no memories and offer no memory tools.
+    pub no_memory: bool,
     pub help: bool,
     /// `-p` / `--print [prompt]`: run one turn without the terminal UI and
     /// print the answer. Some("") means read the prompt from stdin.
@@ -373,6 +391,12 @@ pub struct CliArgs {
     pub plan: bool,
     /// `syl acp`: serve the Agent Client Protocol on stdio.
     pub acp: bool,
+    /// `syl memory-eval <tasks.toml>`: compare runs with and without memory.
+    pub memory_eval: bool,
+    /// `--runs <n>`: with `memory-eval`, runs per task and side.
+    pub runs: Option<usize>,
+    /// `--yes`: with `memory-eval`, don't ask before spending.
+    pub yes: bool,
     /// Arguments that are not flags, in order (the `-p` prompt, `acp`).
     pub positional: Vec<String>,
     /// Problems with the arguments, to report before doing anything.
@@ -383,7 +407,7 @@ pub struct CliArgs {
 /// from the next flag.
 const FLAGS: &[&str] = &[
     "--provider", "--model", "--timeout", "--thinking", "--rate-limit", "--image", "--continue", "-c", "--resume", "--fresh",
-    "--no-banner", "--light", "--help", "-h", "-p", "--print", "--output", "--plan",
+    "--no-banner", "--light", "--no-memory", "--runs", "--yes", "--help", "-h", "-p", "--print", "--output", "--plan",
 ];
 
 pub fn parse_cli_args(args: &[&str]) -> CliArgs {
@@ -466,6 +490,24 @@ pub fn parse_cli_args(args: &[&str]) -> CliArgs {
                 out.light = true;
                 i += 1;
             }
+            "--runs" => match args.get(i + 1).and_then(|n| n.parse().ok()).filter(|n| *n > 0) {
+                Some(n) => {
+                    out.runs = Some(n);
+                    i += 2;
+                }
+                None => {
+                    out.errors.push("--runs needs a number above 0".to_string());
+                    i += 1;
+                }
+            },
+            "--yes" => {
+                out.yes = true;
+                i += 1;
+            }
+            "--no-memory" => {
+                out.no_memory = true;
+                i += 1;
+            }
             "--help" | "-h" => {
                 out.help = true;
                 i += 1;
@@ -515,6 +557,9 @@ pub fn parse_cli_args(args: &[&str]) -> CliArgs {
     }
     if out.positional.first().map(String::as_str) == Some("acp") {
         out.acp = true;
+        out.positional.remove(0);
+    } else if out.positional.first().map(String::as_str) == Some("memory-eval") {
+        out.memory_eval = true;
         out.positional.remove(0);
     }
     // `syl -p --plan "explain x"`: the prompt came after other flags.
@@ -617,6 +662,9 @@ pub fn build_config(cli: &CliArgs, syl_dir: &Path) -> AppConfig {
     cfg.fresh = cli.fresh;
     cfg.no_banner = cli.no_banner;
     cfg.light = cli.light || cfg.theme == "light";
+
+    cfg.memory = !cli.no_memory && file.memory.unwrap_or(true);
+    cfg.user_dir = crate::commands::home().map(|h| h.join(".syl"));
 
     // context and compaction (config file only)
     cfg.context_window = file.context_window;

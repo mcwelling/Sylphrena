@@ -41,6 +41,7 @@ const TOKEN_BUDGET_CAP: u64 = 5_000_000;
 /// The tools there are, besides MCP tools (`server__tool`).
 const KNOWN_TOOLS: &[&str] = &[
     "run_bash", "read_file", "edit_file", "write_file", "grep", "glob", "ls", "memory_read", "memory_write",
+    "memory_edit", "memory_delete", "session_search",
     "workflow_write", "workflow_delete", "show_image", "fetch", "skill",
 ];
 /// Subagents that run at once when one response starts several.
@@ -48,7 +49,9 @@ pub const MAX_PARALLEL: usize = 4;
 
 /// Tools that change the workspace: an agent with any of them is
 /// checkpointed before it runs, like the tools themselves.
-const WRITING_TOOLS: &[&str] = &["run_bash", "edit_file", "write_file", "memory_write", "workflow_write", "workflow_delete"];
+const WRITING_TOOLS: &[&str] = &[
+    "run_bash", "edit_file", "write_file", "memory_write", "memory_edit", "memory_delete", "workflow_write", "workflow_delete",
+];
 
 /// Tools that start a subagent: never a subagent's own (depth one).
 pub const STARTS_SUBAGENTS: &[&str] = &["task", "dispatch_agent"];

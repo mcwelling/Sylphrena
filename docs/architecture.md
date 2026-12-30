@@ -205,7 +205,7 @@ Before every batch of tool calls `Container::ensure` runs `podman inspect`. If t
 
 **Container constraints:** a memory limit (three quarters of podman's memory by default; see Container limits), `/workspace` bind-mounted read-write, `/workspace/.syl` re-mounted **read-only** (so code in the container can't rewrite Syl's memory, workflows, session or log), `~/.ssh` bind-mounted read-only. Host paths are shell-quoted, so project paths with spaces work.
 
-**Host-side tools:** `memory_*` and `workflow_*` run on the host, not in the container. Their keys are validated (`[A-Za-z0-9._-]`, no `..`, no leading `.`, ≤128 chars) so a key can never resolve outside `.syl/memory/` or `.syl/workflows/`.
+**Host-side tools:** `memory_*`, `session_search` and `workflow_*` run on the host, not in the container. Their keys are validated (`[A-Za-z0-9._-]`, no `..`, no leading `.`, ≤128 chars) so a key can never resolve outside `.syl/memory/`, `~/.syl/memory/` or `.syl/workflows/`.
 
 ---
 
@@ -233,7 +233,7 @@ Git identity (`user.name`, `user.email`) is read from the host's global config a
 
 ## Persistent Memory
 
-Memory entries are plain markdown files in `.syl/memory/`:
+A memory is one fact in a Markdown file (`memory/`): the project's in `.syl/memory/<key>.md`, the user's own, loaded in every project, in `~/.syl/memory/<key>.md`.
 
 ```
 .syl/
@@ -243,12 +243,42 @@ Memory entries are plain markdown files in `.syl/memory/`:
 ├── syl.log              # append-only event log
 ├── memory/
 │   ├── project-stack.md
-│   └── preferences.md
+│   ├── preferences.md
+│   └── .history/        # what each change replaced
 └── workflows/
     └── ship.md
 ```
 
-`memory_write` stores a note by topic key (overwrites if the key exists). `memory_read` returns a specific entry or lists all keys. All memory files are injected into the system prompt when a conversation starts (startup, or after `/clear`), so Syl has full recall from turn one without burning a tool call.
+```markdown
+---
+description: Container tests need the Podman VM running; start it first
+type: project            # user | feedback | project | reference
+created: 2026-12-30
+updated: 2026-12-30
+source: session 20261230-212622-c7707e
+paths: [crates/syl-container/tests]
+pin: false
+---
+The failure looks like a timeout, not a connection error.
+```
+
+Syl fills in the dates and the source. A file with no header works as it is, with its first line as the description.
+
+**Loading** (`memory/prompt.rs`). The section is built when a conversation starts and frozen with the rest of the system prompt. Up to 2,000 tokens, everything is in it in full. Past that, pinned memories are in full (at most 2,000 tokens of them) and every other one is a line: key, scope, age, description. The lines have 8,000 tokens; past that the oldest are left out, and both the user and the model are told which. Nothing stores this index, so sessions can't fight over it. A memory whose `paths` are gone is marked as possibly out of date. The section says that the user's messages, `AGENTS.md` and the code take precedence over it.
+
+**What changed since.** The log records which versions a conversation has seen (`memory_seen`). Before a prompt in a conversation under way, or resumed, memories that changed meanwhile (another session, an edit, `/memory trust`) are listed in a `note`. The prompt stays as it was.
+
+**Whose memories.** `.syl/` comes with a clone, so a project's memories may have been written by anyone. `~/.syl/memory-approved.json` holds, for each project's path, the SHA-256 of every version Syl wrote there or the user approved. Any other content is held back: not in the prompt, not readable or changeable with the tools, only named to the user. The TUI shows such memories at startup and asks; later, `/memory trust` shows them with a code that approves exactly what was shown. Headless mode and ACP can't ask, so they leave them out and say so. Because the hash covers the content, a memory changed by `git pull` or by hand outside Syl is held back again. The user's own memories need no approval, nor do those in the home directory, where `.syl/` is the user's. If the record can't be read, nothing is approved and nothing is written.
+
+**Changes** (`memory/store.rs`). `memory_write`, `memory_edit`, `memory_delete` and `/memory` go through one function, under a lock file, writing a temporary file and renaming it. The version replaced goes to `.history/` first (the last 200 are kept). `/memory undo [key]` puts back the last change, again for the one before (`user/<key>` for one of the user's own); what an undo replaces is kept in `.history/undone/`. A history version is only put back if its hash was approved, since a clone can ship a `.history/` too. `/undo` doesn't cover memories: checkpoints leave out `.syl/`. A `memory_write` over an existing memory is refused, showing its text, unless this conversation has seen the current version. A memory holds at most 6,000 characters and its description 200; past that the call is refused, never cut. The TUI prints each change as a diff.
+
+**When Syl asks.** Whatever the permission rules or the reviewer say, a memory change is put to the user (`memory::must_ask`) if it is to the user's own memories, or if the conversation has read outside content: `fetch`, `dispatch_agent`, an MCP tool, or a subagent that used one. "Always" counts once for these, and headless mode refuses them. In the home directory every memory is the user's own, so all changes ask there. This has holes: `run_bash` can download things too, and `session_search` can bring back what an earlier session read, and Syl can't tell. The diff and `undo` are what is left there. Plan mode refuses memory changes. A memory never changes a permission rule.
+
+**Turning it off.** `memory = false`, `--no-memory` or `/memory off`. The tools refuse at once; the tool list and the prompt can't change under a conversation, so they follow from the next one.
+
+**Searching past sessions** (`session_search.rs`). `session_search` and `/search` look through what the user and Syl said in this project's session logs, with SQLite's FTS5. Tool output isn't indexed: it is bulky, and likelier to hold secrets or somebody else's instructions. Results are short extracts, each with the session and entry that open the whole exchange. The index is a cache, `~/.syl/cache/sessions-<hash>.db`, brought up to date from the logs at each search and rebuilt if it is damaged or missing. Sessions recorded in another directory (a clone can ship those too) are skipped, and the result says so. The query is taken as words, never as FTS5 syntax. The current session is left out unless it was compacted, and messages a fork copied count once.
+
+**Measuring it** (`src/memory_eval.rs`, `memory/stats.rs`). `/memory stats` counts, from the logs, which memories were opened and which searches found nothing. `syl memory-eval tasks.toml` runs each task with and without memory, side by side: a scratch clone of the project with its own container goes back to the task's commit, with the project's memories and no sessions, before every run; `syl -p --output json` does the task; the task's check decides, in the container, since the code it runs was written by the agent. Sides alternate which goes first. It reports passes, cost, requests and time per side, and the chance of a split that uneven if memory made no difference. Runs that broke count for neither; one that ran out of time is a failure. Trust is for one directory, so the project's hooks, MCP servers and any devcontainer that runs scripts are left out of the clone, for both sides, and it says so. The clone, its container and its approvals are removed at the end; the runs stay in `.syl/memory-eval-<id>.jsonl`.
 
 ---
 
@@ -304,7 +334,7 @@ Nothing prompts by default: the container limits the damage, and checkpoints and
 
 **Reviewer** (`control.rs`). With `[reviewer]` configured, an `ask` call first goes to that model (default `claude-haiku-4-5`) with the user's latest request. The request has no tools and asks for ALLOW or BLOCK. The reply's first word must be exactly ALLOW, and a reply naming both verdicts counts as neither. ALLOW runs the call. BLOCK, an error, a timeout (`timeout_secs`, default 20), an unreadable answer, or a call too long to show in full all fall back to asking the user, with the reviewer's reason shown: it fails closed.
 
-**Modes.** `AgentCommand::SetMode(Plan | Build)` applies from the next turn and is told to the model as a `note`. Plan mode adds rules that deny `edit_file`, `write_file`, `workflow_write`, `workflow_delete`, and the git commands that change the user's repository: commit, push, pull, fetch, reset, checkout, switch, restore, stash, rebase, merge, clean, config, tag and branch deletion, among others. Snapshots don't cover `.git`. Each `run_bash` call then runs between two snapshots. Anything it changed in the workspace is put back and reported to the model as an error, and the state before the put-back is kept as a checkpoint. Ignored paths it removed can't be put back, so they are reported. If no snapshot can be taken (no git on the host, or checkpoints off), `run_bash` is refused in plan mode. Plan-mode turns don't take a turn checkpoint, so `/undo` finds the last build turn. What plan mode can't stop: a background process that outlives the command, and changes outside the workspace. The TUI shows the mode in the bar; Shift+Tab toggles it, as do `/plan` and `/build`.
+**Modes.** `AgentCommand::SetMode(Plan | Build)` applies from the next turn and is told to the model as a `note`. Plan mode adds rules that deny `edit_file`, `write_file`, `workflow_write`, `workflow_delete`, `memory_write`, `memory_edit`, `memory_delete`, and the git commands that change the user's repository: commit, push, pull, fetch, reset, checkout, switch, restore, stash, rebase, merge, clean, config, tag and branch deletion, among others. Snapshots don't cover `.git`. Each `run_bash` call then runs between two snapshots. Anything it changed in the workspace is put back and reported to the model as an error, and the state before the put-back is kept as a checkpoint. Ignored paths it removed can't be put back, so they are reported. If no snapshot can be taken (no git on the host, or checkpoints off), `run_bash` is refused in plan mode. Plan-mode turns don't take a turn checkpoint, so `/undo` finds the last build turn. What plan mode can't stop: a background process that outlives the command, and changes outside the workspace. The TUI shows the mode in the bar; Shift+Tab toggles it, as do `/plan` and `/build`.
 
 **Container limits.** `[container]` in config.toml sets `memory`, `cpus` and `network` (`"none"` for no network; `dispatch_agent`, package installs and git over the network then fail), and `engine`: `podman`, `docker` or `auto`, the default, which uses `URITHIRU_ENGINE` if set, else the first of Podman and Docker that is running. `user` picks who commands run as: `auto`, the default, runs them as the project's owner on rootful Docker on Linux (so files the agent writes stay yours) and as root elsewhere, where root is already mapped to you; `root` and `host` force one or the other. As the host user, commands can't use root, so `apt-get install` fails; Syl's tools, Rust included, live outside `/root` so either user can run them, and the SSH keys are copied into the user's own `~/.ssh`. On a host enforcing SELinux, `~/.ssh` isn't relabelled (the host's own ssh relies on its label): Syl copies it into `$XDG_RUNTIME_DIR/syl/ssh/<container>`, readable only by you, and mounts that copy with a label private to the container. Rootful Docker on Linux gets a warning at start, since its sandbox is weaker. A container is recreated when its image, mounts, environment, user or limits change.
 
@@ -386,7 +416,7 @@ Everything here is plain files in `.syl/` (or `~/.syl/`), which other tools such
 
 **Trust.** Running in the container doesn't make a project's hooks and MCP servers harmless: the container has the network and your SSH keys (`~/.ssh`, mounted read-only), and they run without a tool call or a permission prompt. So a project's `[[hook]]`s and `[[mcp]]` servers are held back until you trust them (`trust.rs`). The TUI lists them at startup and asks; yes is kept in `~/.syl/trusted.json` against a SHA-256 of exactly those entries, so any change to them asks again. Headless mode and ACP can't ask: they leave the entries out and say so (ACP as a message in the session). Run in your home directory, the project's config is `~/.syl/config.toml`, which is yours and needs no trust.
 
-**What the container can write, and what a clone can ship.** Only `.syl/` is mounted read-only; the rest of the workspace, `.agents/` and `AGENTS.md` included, is writable by code in the container, and a cloned repository can ship symbolic links anywhere in it, `.syl/` too. Syl reads these files on the host, so it never follows a symbolic link to one: skills and their file lists, custom commands, memories, workflows and the project's own `AGENTS.md`/`CLAUDE.md` (`util::read_regular`). Memory and workflow writes don't follow one either (`util::write_regular`, with `O_NOFOLLOW`). A skill or command directory that resolves outside the project (or home) is skipped.
+**What the container can write, and what a clone can ship.** Only `.syl/` is mounted read-only; the rest of the workspace, `.agents/` and `AGENTS.md` included, is writable by code in the container, and a cloned repository can ship symbolic links anywhere in it, `.syl/` too. Syl reads these files on the host, so it never follows a symbolic link to one: skills and their file lists, custom commands, memories, workflows and the project's own `AGENTS.md`/`CLAUDE.md` (`util::read_regular`). Workflow writes don't follow one either (`util::write_regular`, with `O_NOFOLLOW`), and memory writes replace the file rather than write through it, and refuse a `memory/` or `.history/` that is a link. A skill or command directory that resolves outside the project (or home) is skipped.
 
 **MCP** (`mcp.rs`). `[[mcp]]` tables define servers: `command`/`args`/`env` for stdio, or `url`/`headers` for Streamable HTTP. Syl speaks MCP `2025-06-18`.
 - **Startup:** stdio servers start inside the container (`podman exec -i`) with the first turn, all at once and within 60 seconds, and serve every session of the agent. Cancelling the turn stops the wait, and the next turn tries again. Values in `env` reach the container through podman's environment, not its command line, so they don't show in `ps`.
@@ -435,8 +465,8 @@ The `task` tool (`agents.rs`, `agent::run_subagent`) starts a subagent: a separa
 - **Budgets.** Before each request it checks its request count and the tokens it has used. At the limit it gets a note (`Budget reached: no more tool calls...`) and that request goes out with `tool_choice: none`, so it answers with what it has.
 - **Parallel.** Consecutive `task` calls in one response run at the same time, at most four (`agents::MAX_PARALLEL`); the rest wait for a slot (a cancel stops them waiting). All are shown as started at once. Each takes the project lock and plan mode's snapshots for its own calls as they run, so the parent holds neither around the whole call (that would deadlock a plan-mode subagent); hooks on the `task` call itself get them (`guarded_hook`). A subagent on another model than the parent's doesn't inherit `--thinking`'s budget or a `context_window` override.
 - **Permissions.** A subagent's `ask` goes to the parent's client as an ordinary `PermissionRequested` with the subagent's own call id and a note saying which subagent asks, and the answer comes back through the parent's pending map. With several subagents running, they ask one at a time (`TurnShared::ask_lock`), and each takes the saved "always" answers again before asking, so one given to a sibling counts. A `[reviewer]` judges a subagent's calls against the user's latest request, not the prompt the model wrote for it. `fetch` takes only `http://` and `https://` URLs (curl would read `file://` past the file tools' rules), and rules match it on the URL.
-- **Checkpoints.** Before a `task` whose agent can change files (it has `run_bash`, an edit tool, a memory or workflow tool, an MCP tool, or no tool list at all), or any time tool hooks are configured (for `dispatch_agent`, only then), the parent's turn is checkpointed as for its own writing calls, so `/undo` covers what the subagent did. A subagent's own turn isn't checkpointed; plan mode's per-call snapshots still apply inside it.
-- **The log.** A child session is logged under `.syl/sessions/agents/<parent session id>/`, so it isn't listed in `/sessions` or picked by `--continue`. The parent's log gets a `subagent` entry (`tool_use_id`, `agent`, `session`) linking the two, written when the batch of calls finishes; if Syl stops before then, the directory still names the parent.
+- **Checkpoints.** Before a `task` whose agent can change files (it has `run_bash`, an edit tool, a memory or workflow tool, an MCP tool, or no tool list at all), or any time tool hooks are configured (for `dispatch_agent`, only then), the parent's turn is checkpointed as for its own writing calls, so `/undo` covers the files the subagent changed (not memories or workflows: `.syl/` isn't in checkpoints; `/memory undo` is for those). A subagent's own turn isn't checkpointed; plan mode's per-call snapshots still apply inside it.
+- **The log.** A child session is logged under `.syl/sessions/agents/<parent session id>/`, so it isn't listed in `/sessions` or picked by `--continue`. The parent's log gets a `subagent` entry (`tool_use_id`, `agent`, `session`, and `outside` if it read a web page or used an MCP tool) linking the two, written when the batch of calls finishes; if Syl stops before then, the directory still names the parent.
 - **Events and cost.** A subagent's tool calls, notices and usage come out as `AgentEvent::Subagent { call_id, agent, session, event }`. The TUI shows its calls on the ticker (`↳ explore › grep …`). ACP sends them as tool calls of the parent session with `_meta.syl.parentToolCallId`, `agent` and `session`, since ACP has no nested sessions. Its spend is priced at its own model and added to the status bar's cost (`SharedState::subagent_cost_usd`).
 - **`dispatch_agent`** is the `fetch` subagent now, not a special case: its fields become the prompt, the subagent calls `fetch` (the page as text, 32 000 bytes at a time with a `start` offset to read on; each call fetches the page again), and its reply is wrapped in `dispatch_agent`'s JSON result. It always runs the built-in `fetch` definition, so a project's `fetch.md` can't widen it. If no `fetch` call succeeded, the result is the old `Content retrieval failed` error, whatever the reply says. For `output_format: json` a reply that doesn't parse gets one more turn asking for valid JSON (not when it was cut off at max_tokens). It runs at most 8 requests over both turns.
 - **Not yet.** The roadmap's per-agent `permissions` field, ACP nested sessions (the `_meta` fallback stands in), replaying a subagent's calls on `session/load`, and usage in ACP (it reports none for the main agent either).
@@ -490,7 +520,7 @@ Your messages are printed into the conversation as you send them, right-aligned 
 
 On a narrow terminal the bar drops segments, least useful first (messages, container, TPM, tokens); the model and cost always stay. Cache tokens and the timeout are in `/status`.
 
-**The tool ticker** uses the input row during a turn, which the thinking animation also uses; the two never run at once (the animation is for waiting on the model, the ticker for tools). Each tool call overwrites it: while calls run, a spinner with the call (`run_bash › cargo test`, and `+N more` for parallel calls); when they finish, `✓` or `✗` with a few words (`+3 -1` for an edit, a result count for a search). The next prompt clears it. Tool calls don't print into the conversation; `/tools` shows the last turn's calls in full, with output and diffs, read from the session log so it works after `--resume`. `show_image` still draws its image in the conversation, and a successful `env_add` prints its proposed change to the spec there, since that's for the user to decide on.
+**The tool ticker** uses the input row during a turn, which the thinking animation also uses; the two never run at once (the animation is for waiting on the model, the ticker for tools). Each tool call overwrites it: while calls run, a spinner with the call (`run_bash › cargo test`, and `+N more` for parallel calls); when they finish, `✓` or `✗` with a few words (`+3 -1` for an edit, a result count for a search). The next prompt clears it. Tool calls don't print into the conversation; `/tools` shows the last turn's calls in full, with output and diffs, read from the session log so it works after `--resume`. `show_image` still draws its image in the conversation, and a successful `env_add` prints its proposed change to the spec there, since that's for the user to decide on. A memory change prints its diff there too.
 
 ---
 
@@ -501,7 +531,7 @@ On a narrow terminal the bar drops segments, least useful first (messages, conta
 **Thinking blocks and the prefix check.** Opus 5.5 and other models with preserved thinking sign each thinking block against everything before it, and reject (or drop) blocks if `system`, `tools` or an earlier message changed. Syl keeps conversations append-only:
 
 - Assistant turns are stored and sent back exactly as streamed, thinking blocks and signatures included.
-- The system prompt (persona, workspace snapshot, memories) is built when a conversation starts and then frozen in `SharedState::system_prompt`. It is rebuilt only while history has no assistant turn yet (new session, or after `/clear`), and logged; a resumed session reuses the logged prompt. Memories written mid-session reach the model through the tool result, and appear in the system prompt from the next conversation.
+- The system prompt (persona, workspace snapshot, memories) is built when a conversation starts and then frozen in `SharedState::system_prompt`. It is rebuilt only while history has no assistant turn yet (new session, or after `/clear`), and logged; a resumed session reuses the logged prompt. Memories written mid-session reach the model through the tool result, and appear in the system prompt from the next conversation. Those another session changes reach it as a `note` (see Persistent Memory).
 - Where history *is* cut (compaction keeps a tail after a summary) or replayed by a new process (`--resume`), the affected thinking blocks are removed with `compaction::strip_thinking`, so nothing stale is sent back. Removing thinking blocks is allowed by the check; editing what came before them is not.
 
 When extended thinking is enabled (`--thinking <budget>`), a windspren animation plays in the bottom status bar while Claude's thinking block streams in — an animated `≋` character drifts across a trail of `·` dots at 80 ms per frame. The animation stops the moment the first text delta arrives.
@@ -515,6 +545,8 @@ Cargo.toml                 # workspace + the syl-rs TUI package
 src/                       # syl-rs: the terminal client (binary `syl`)
 ├── main.rs                # startup, REPL, renders AgentEvents
 ├── slash.rs               # slash command handlers
+├── memory_cmd.rs          # /memory, /search, the startup question
+├── memory_eval.rs         # syl memory-eval
 ├── headless.rs            # syl -p and syl acp
 └── tui/
     ├── state.rs           # TuiState (stdout, spinner, animation, stats)
@@ -546,6 +578,15 @@ crates/syl-core/src/
 ├── commands.rs            # custom slash commands and Agent Skills
 ├── hooks.rs               # [[hook]] commands
 ├── mcp.rs                 # MCP client (stdio in the container, Streamable HTTP)
+├── memory/
+│   ├── mod.rs             # tool names, when to ask, ages
+│   ├── entry.rs           # a memory file and its header
+│   ├── ledger.rs          # which contents the user or Syl vouched for
+│   ├── store.rs           # reading, locked changes, history, undo
+│   ├── prompt.rs          # the system prompt section and change notes
+│   ├── tools.rs           # memory_read / write / edit / delete
+│   └── stats.rs           # what the logs say about memory use
+├── session_search.rs      # full-text search over past sessions
 ├── permissions.rs         # allow/ask/deny rules, command splitter, modes
 ├── control.rs             # permission answers, the reviewer
 ├── workspace.rs           # workspace context (ls + git status)
@@ -565,6 +606,5 @@ crates/syl-core/src/
     ├── fs.rs              # read_file, edit_file, write_file, grep, glob, ls
     ├── image.rs           # show_image (existence check)
     ├── dispatch.rs        # fetch, and dispatch_agent's prompt and result
-    ├── memory.rs          # memory_read / memory_write
     └── workflow.rs        # workflow_write / workflow_delete / parser
 ```
