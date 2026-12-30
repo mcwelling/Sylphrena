@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agentic memory for Syl</title>
+<style>
+:root {
+  --bg: #fbfaf7;
+  --surface: #ffffff;
+  --surface-2: #f3f1ec;
+  --text: #1d1c1a;
+  --muted: #6b6760;
+  --border: #e4e0d8;
+  --accent: #2f6fb3;
+  --accent-soft: #e6eef8;
+  --yes: #1f7a4d;   --yes-bg: #e3f3ea;
+  --part: #8a5a00;  --part-bg: #fbf0d9;
+  --ext: #5b4bb3;   --ext-bg: #ece9fa;
+  --no: #a23b32;    --no-bg: #f8e5e3;
+  --unk: #6b6760;   --unk-bg: #efede8;
+  --code-bg: #f1eee8;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #151514;
+    --surface: #1d1d1b;
+    --surface-2: #252522;
+    --text: #ebe8e2;
+    --muted: #a19c93;
+    --border: #34332f;
+    --accent: #7fb0e6;
+    --accent-soft: #1f2c3b;
+    --yes: #6fd09c;   --yes-bg: #17301f;
+    --part: #e6b65c;  --part-bg: #33281a;
+    --ext: #b3a6f2;   --ext-bg: #262140;
+    --no: #f08f85;    --no-bg: #3a1e1b;
+    --unk: #a19c93;   --unk-bg: #2a2926;
+    --code-bg: #262521;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #151514; --surface: #1d1d1b; --surface-2: #252522; --text: #ebe8e2; --muted: #a19c93;
+  --border: #34332f; --accent: #7fb0e6; --accent-soft: #1f2c3b;
+  --yes: #6fd09c; --yes-bg: #17301f; --part: #e6b65c; --part-bg: #33281a;
+  --ext: #b3a6f2; --ext-bg: #262140; --no: #f08f85; --no-bg: #3a1e1b;
+  --unk: #a19c93; --unk-bg: #2a2926; --code-bg: #262521; color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+}
+main { max-width: 960px; margin: 0 auto; padding: 48px 16px 96px; }
+h1, h2, h3 { line-height: 1.25; letter-spacing: -0.01em; }
+h1 { font-size: 2.1rem; margin: 0 0 6px; }
+h2 { font-size: 1.45rem; margin: 56px 0 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+h3 { font-size: 1.1rem; margin: 28px 0 8px; }
+p, ul, ol { margin: 0 0 14px; }
+ul, ol { padding-left: 22px; }
+li { margin: 4px 0; }
+a { color: var(--accent); text-underline-offset: 2px; }
+code {
+  font: 0.86em/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--code-bg);
+  padding: 1px 5px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+.sub { color: var(--muted); margin-bottom: 28px; }
+.lede { font-size: 1.06rem; }
+.callout {
+  background: var(--accent-soft);
+  border-left: 3px solid var(--accent);
+  padding: 14px 18px;
+  border-radius: 6px;
+  margin: 20px 0;
+}
+.callout p:last-child { margin-bottom: 0; }
+
+nav.toc {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin: 24px 0 8px;
+}
+nav.toc strong { display: block; margin-bottom: 6px; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+nav.toc ol { margin: 0; columns: 2; column-gap: 32px; }
+@media (max-width: 600px) { nav.toc ol { columns: 1; } }
+
+.table-wrap { overflow-x: auto; margin: 0 0 18px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+tr:last-child td { border-bottom: none; }
+thead th { background: var(--surface-2); font-weight: 600; white-space: nowrap; }
+td:first-child { font-weight: 500; }
+table.kv td:first-child { white-space: nowrap; }
+
+table.matrix { font-size: 0.86rem; }
+table.matrix th:first-child, table.matrix td:first-child { position: sticky; left: 0; background: var(--surface); z-index: 1; min-width: 190px; }
+table.matrix thead th:first-child { background: var(--surface-2); }
+table.matrix th.syl, table.matrix td.syl-col { background: var(--accent-soft); }
+table.matrix td { white-space: nowrap; }
+.m { display: inline-block; padding: 1px 8px; border-radius: 999px; font-weight: 600; font-size: 0.8rem; }
+.m.y { color: var(--yes); background: var(--yes-bg); }
+.m.p { color: var(--part); background: var(--part-bg); }
+.m.e { color: var(--ext); background: var(--ext-bg); }
+.m.n { color: var(--no); background: var(--no-bg); }
+.m.u { color: var(--unk); background: var(--unk-bg); }
+.m small { font-weight: 500; opacity: 0.85; }
+.legend { display: flex; flex-wrap: wrap; gap: 10px 16px; margin: 0 0 12px; font-size: 0.85rem; color: var(--muted); }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin: 8px 0 18px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
+.card h3 { margin-top: 0; }
+.card .tag { font-size: 0.78rem; color: var(--muted); display: block; margin: -4px 0 10px; }
+.card ul { margin-bottom: 0; padding-left: 18px; font-size: 0.93rem; }
+
+.phase { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px 6px; margin: 16px 0; }
+.phase-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-bottom: 8px; }
+.phase-head h3 { margin: 0; }
+.phase-num { font: 600 0.78rem/1 ui-monospace, Menlo, monospace; color: var(--accent); background: var(--accent-soft); padding: 4px 8px; border-radius: 6px; }
+.size { font-size: 0.85rem; color: var(--muted); }
+.phase.key { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.done { background: var(--surface-2); border-radius: 8px; padding: 10px 14px; font-size: 0.93rem; margin: 6px 0 14px; }
+.done b { color: var(--yes); }
+
+ol.principles > li { margin-bottom: 10px; }
+
+.flow { display: grid; gap: 10px; margin: 12px 0 16px; }
+.flow-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; }
+.flow .box { flex: 1 1 180px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 0.9rem; }
+.flow .box b { display: block; font-size: 0.78rem; color: var(--accent); font-family: ui-monospace, Menlo, monospace; }
+.flow .box.key { border-color: var(--accent); }
+.flow .arrow { text-align: center; color: var(--muted); font-size: 0.85rem; }
+
+.small { font-size: 0.88rem; color: var(--muted); }
+footer { margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--border); }
+pre { background: var(--code-bg); padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
+pre code { background: none; padding: 0; overflow-wrap: normal; }
+table.cmp { min-width: 860px; }
+table.cmp tr.me td { background: var(--accent-soft); }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Agentic memory for Syl</h1>
+  <p class="sub">30 December 2026 · Syl read at <code>ac1fc57</code> · six research passes, key figures checked at source</p>
+</header>
+
+<p class="lede">How other agents remember things between sessions, how that compares with Syl, and what Syl should do about it.</p>
+
+<div class="callout">
+  <p><strong>Recommendation: keep Syl’s model and harden it.</strong> Plain Markdown files, loaded once at the start of a conversation and written only by the harness, is close to where the strongest products have ended up. The problems are in the details: Syl can’t retire a wrong memory, loses the old text on every overwrite, has no size limit, and loads memories that arrive inside a cloned repository as if they were its own.</p>
+  <p>Fix those first. Then add a one-line index, user-level memories and search over past sessions. Don’t add a vector database, a knowledge graph or automatic background rewriting: on coding tasks the evidence for them is weak, and for repeated rewriting it is negative.</p>
+</div>
+
+<nav class="toc" aria-label="Contents">
+  <strong>Contents</strong>
+  <ol>
+    <li><a href="#syl">Syl’s memory today</a></li>
+    <li><a href="#others">What others do</a></li>
+    <li><a href="#evidence">What the evidence says</a></li>
+    <li><a href="#ideas">Ideas to take, and to leave</a></li>
+    <li><a href="#design">Recommended design</a></li>
+    <li><a href="#steps">Steps</a></li>
+    <li><a href="#bondsmith">What this means for Bondsmith</a></li>
+    <li><a href="#decisions">Decisions for you</a></li>
+    <li><a href="#sources">Confidence, gaps and sources</a></li>
+  </ol>
+</nav>
+
+<h2 id="syl">1. Syl’s memory today</h2>
+<p>A memory is a file, <code>.syl/memory/&lt;key&gt;.md</code>. The model writes one with <code>memory_write(key, content)</code>, which replaces the whole file. Every memory is copied in full into the system prompt when a conversation starts, and the prompt is then frozen. <code>memory_read</code> fetches one entry, or all of them.</p>
+
+<h3>What is already right</h3>
+<ul>
+  <li><strong>Plain files.</strong> You can read, edit and diff them, and other tools can share them.</li>
+  <li><strong>A frozen prompt.</strong> New memories don’t disturb the prompt cache. Editing the start of a 100,000-token conversation on Opus 5.6 costs about $0.50, against about $0.02 to read it from cache (calculated from <a href="https://platform.claude.com/docs/en/build-with-claude/prompt-caching">Anthropic’s prices</a>).</li>
+  <li><strong>Only the harness can write.</strong> <code>.syl/</code> is read-only in the container, so a package’s install script can’t plant a memory. That is the route <a href="https://blogs.cisco.com/ai/identifying-and-remediating-a-persistent-memory-compromise-in-claude-code">Cisco demonstrated against Claude Code</a>.</li>
+  <li><strong>Raw session logs are kept.</strong> Several studies below find these more valuable than extracted facts. Syl just can’t search them yet.</li>
+</ul>
+
+<h3>Gaps found in the code</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Gap</th><th>What happens</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>Cloned memories are trusted</td><td>If a repository ships <code>.syl/memory/</code>, its text goes into the system prompt under “from previous sessions”. The trust prompt covers hooks, MCP servers and devcontainers, but not this.</td><td><code>system_prompt.rs</code>, <code>trust.rs</code></td></tr>
+<tr><td>Old text is lost</td><td>An overwrite destroys the previous version. <code>/undo</code> doesn’t bring it back, because checkpoints leave out <code>.syl/</code>. <code>architecture.md</code> suggests otherwise.</td><td><code>checkpoint.rs:23</code></td></tr>
+<tr><td>Plan mode can write memories</td><td>Plan mode refuses file edits and workflow changes, but <code>memory_write</code> isn’t on the list.</td><td><code>permissions.rs:65</code></td></tr>
+<tr><td>No delete or edit</td><td>The model can only replace a whole entry. A blanked memory still leaves its heading in the prompt.</td><td><code>tools/memory.rs</code></td></tr>
+<tr><td>No size limit</td><td>Instruction files are capped. Memories are not, singly or in total.</td><td><code>system_prompt.rs</code></td></tr>
+<tr><td>Unsafe writes</td><td>The file is emptied and then written, with no lock. A crash can leave it blank, and two sessions can silently overwrite each other.</td><td><code>util.rs:206</code></td></tr>
+<tr><td>No context on an entry</td><td>No date, source or type, so a two-year-old guess looks the same as yesterday’s decision.</td><td><code>tools/memory.rs</code></td></tr>
+<tr><td>Little guidance</td><td>One line says what to save. Nothing says what to skip, when to check a memory, or what to do when it conflicts with the code.</td><td><code>system_prompt.rs:20</code></td></tr>
+<tr><td>Project scope only</td><td>Your personal preferences have to be learned again in each project. Skills, commands and agents already have a user-level folder.</td><td><code>agent.rs:184</code></td></tr>
+<tr><td>No search of past sessions</td><td>Neither you nor the model can ask “how did we fix this last month?”</td><td>none exists</td></tr>
+</tbody></table></div>
+<p class="small">I did not read your own memory files, so I don’t know how many you have or how large they are.</p>
+
+<h2 id="others">2. What others do</h2>
+<p>Coding agents have settled on much the same shape: Markdown files, a small capped part loaded at the start, and the rest read on demand. The clearest signal is Letta, which grew out of the MemGPT research. It <a href="https://github.com/letta-ai/letta">retired its database-backed server</a>, and its current product keeps <a href="https://docs.letta.com/concepts/memfs">memory as Markdown in git</a>.</p>
+
+<div class="table-wrap"><table class="cmp">
+<thead><tr><th>System</th><th>Loaded at start</th><th>Found later by</th><th>Who writes</th><th>Wrong or old entries</th><th>Scope</th></tr></thead>
+<tbody>
+<tr class="me"><td>Syl</td><td>Everything, no limit</td><td>Reading by key</td><td>Agent, during work</td><td>Overwrite only, no history</td><td>Project</td></tr>
+<tr><td><a href="https://code.claude.com/docs/en/memory">Claude Code</a></td><td>Index: 200 lines or 25 KB</td><td>Opening topic files; some recall</td><td>Agent, plus background extraction</td><td>Edit or delete files; modified date shown; no expiry</td><td>Repository; user instructions separate</td></tr>
+<tr><td><a href="https://developers.openai.com/codex/memories">Codex</a> (off by default)</td><td>Summary: 2,500 tokens</td><td>Keyword search, then past sessions</td><td>Mostly a background job on idle sessions</td><td>Unused entries drop out after 30 days</td><td>One store per user</td></tr>
+<tr><td><a href="https://docs.github.com/en/copilot/concepts/agents/copilot-memory">GitHub Copilot</a></td><td>A ranked subset</td><td>A read tool in the CLI</td><td>Agent</td><td>Code citations checked before use; expires after 90 days unless confirmed</td><td>Repository and user</td></tr>
+<tr><td><a href="https://docs.letta.com/concepts/memfs">Letta Code</a></td><td>Files at the memory root</td><td>Following folder indexes</td><td>Agent, plus background review</td><td>Rewritten in place; git keeps history</td><td>Agent</td></tr>
+<tr><td><a href="https://hermes-agent.nousresearch.com/docs/user-guide/features/memory">Hermes</a></td><td>Everything, capped at 3,575 characters</td><td>Full-text search of sessions</td><td>Agent, plus background review</td><td>A full store forces a clean-up</td><td>Agent profile</td></tr>
+<tr><td><a href="https://docs.mem0.ai/migration/oss-v2-to-v3.md">Mem0</a> (open source)</td><td>Up to the host app</td><td>Vector search, boosted by keywords</td><td>One model call per save</td><td>Old and new facts both kept</td><td>User, agent or run</td></tr>
+</tbody></table></div>
+
+<p>Three recent changes are worth noticing:</p>
+<ul>
+  <li><strong>Memory is losing authority.</strong> Claude Code 2.1.348 <a href="https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md">stopped presenting its memory index as instructions to follow exactly</a>. Codex tells its model that memory is not proof of current behaviour.</li>
+  <li><strong>Automatic tidying has been pulled at least once.</strong> OpenClaw <a href="https://github.com/openclaw/openclaw/pull/222218">removed its “Dreaming” feature</a> this month. In the one workspace it cites, 30 nights of runs promoted nothing.</li>
+  <li><strong>Some products dropped learned memory.</strong> Cursor <a href="https://forum.cursor.com/t/are-my-memories-gone/144057">removed it from its main agent</a> in favour of rules you write.</li>
+</ul>
+
+<h2 id="evidence">3. What the evidence says</h2>
+<p>The popular memory benchmarks test recall of chat logs, so they say little about coding. One of them, LoCoMo, has an <a href="https://github.com/dial481/locomo-audit">answer key that is 6.4% wrong</a>, and competing vendors have scored the same product at 58%, 66% and 75%. I gave most weight to tests with real tasks, and marked the one row that rests on chat benchmarks.</p>
+
+<div class="table-wrap"><table>
+<thead><tr><th>Finding</th><th>Evidence</th><th>Strength</th></tr></thead>
+<tbody>
+<tr><td>On coding tasks, memory helps a little, and sometimes hurts</td><td><a href="https://arxiv.org/abs/2609.23570">VibeMemBench</a>: 11 of 12 pairings of a model and a memory system failed to beat no memory. <a href="https://arxiv.org/abs/2610.27524">MemDev-Bench</a>: hard tasks rose from 35.3% to at most 42.6%, while tasks the agent already solved slipped from 94.0% to about 93.5% once unrelated history was mixed in.</td><td><span class="m y">Good</span></td></tr>
+<tr><td>Plain text search holds its own</td><td>In one table of 29 systems, no memory scored 47.8%, a <a href="https://arxiv.org/abs/2610.27524">SQLite text-search baseline</a> 50.0%, and the best system 52.7%. Single runs, so the gaps are within noise.</td><td><span class="m p">Fair</span></td></tr>
+<tr><td>Repeated rewriting damages memory</td><td>After ten rounds of consolidating <em>correct</em> solutions, GPT-5.4 fell <a href="https://arxiv.org/abs/2605.12978">from 58.5% to 38.5%</a>. Adding and deleting entries did much better than rewriting them, and keeping the raw records did better still.</td><td><span class="m y">Good</span> <span class="small">(puzzles, not preferences)</span></td></tr>
+<tr><td>Raw history beats extracted facts for recall</td><td>With everything else fixed, raw text won <a href="https://arxiv.org/abs/2601.00821">by 15.9 and 22.0 points</a> on two chat benchmarks, one of them LoCoMo.</td><td><span class="m p">Fair</span> <span class="small">(chat, not code)</span></td></tr>
+<tr><td>Agents obey stale notes, even when they notice</td><td>With an outdated instruction file, <a href="https://arxiv.org/abs/2610.30571">90.1% of choices followed the file</a> over the code. One sentence giving the code precedence raised code-following from 4.2% to 91.4%.</td><td><span class="m p">Fair</span> <span class="small">(small synthetic projects)</span></td></tr>
+<tr><td>Agents often don’t open what an index points to</td><td>Claude loaded every relevant skill in <a href="https://arxiv.org/abs/2604.04323">only 49% of runs</a>, and 31% with distractors present. Showing standing rules at the top of the prompt raised rule-following <a href="https://arxiv.org/abs/2611.22179">from 52.6% to 94.7%</a>.</td><td><span class="m p">Fair</span> <span class="small">(skills as a stand-in; small test)</span></td></tr>
+<tr><td>Models are poor at deciding what a new fact replaces</td><td>On the <a href="https://arxiv.org/abs/2605.06527">STALE benchmark</a>, one memory system marked only 3.3% of outdated entries for update. In a <a href="https://github.com/letta-ai/letta-code/issues/4029">user’s test of Letta’s prompt</a>, half the cases where the old fact should have stood went wrong.</td><td><span class="m p">Fair</span></td></tr>
+<tr><td>Scanning text for malicious memories doesn’t work</td><td>A screening pipeline <a href="https://arxiv.org/abs/2608.21230">refused 0 of 360</a> plausible false memories. Controls on who can write, and when, are more promising, but I found no measurement of approval prompts, expiry or rollback.</td><td><span class="m p">Fair</span></td></tr>
+</tbody></table></div>
+
+<p><strong>What I take from this.</strong> Memory earns its place on things the repository can’t tell the agent: your preferences, decisions and their reasons, and traps that cost time before. It is unlikely to make Syl noticeably better at fixing bugs. So the design should be cheap, easy to correct, and hard to poison. More sophisticated recall comes second.</p>
+
+<h2 id="ideas">4. Ideas to take, and to leave</h2>
+<h3>Take</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Idea</th><th>From</th><th>How it fits Syl</th></tr></thead>
+<tbody>
+<tr><td>Index in the prompt, bodies on demand</td><td>Claude Code, Codex, Letta</td><td>Syl already does this for skills. To blunt the “never opened” problem, the index line should state the fact itself (“Use pnpm, never npm”), not a topic (“package manager”).</td></tr>
+<tr><td>Pin a few standing rules in full</td><td>Letta, the Bridge paper</td><td>A <code>pin</code> flag keeps an entry’s full text in the prompt.</td></tr>
+<tr><td>Limits enforced by code, and loudly</td><td>Letta, Hermes, Claude Code</td><td>Reject an oversized write and tell the model what to trim. Never cut text silently, which is a recurring complaint about Claude Code.</td></tr>
+<tr><td>Evidence attached to each fact</td><td>GitHub Copilot</td><td>Record the source session and the files a fact depends on, so the model can check them before relying on it.</td></tr>
+<tr><td>Code beats memory</td><td>The stale-file study</td><td>One sentence in the prompt. It is the cheapest change here.</td></tr>
+<tr><td>Keep history, replace cautiously</td><td>Letta’s git, Graphiti, Mem0</td><td>Save the old version on every change. Replace only when a fact is clearly out of date; otherwise keep both and note the conflict.</td></tr>
+<tr><td>Strict rules on what to save</td><td>Codex, Hermes, Claude Code</td><td>Skip anything the code or git already shows, task status and secrets. Never turn a one-off request into a standing preference.</td></tr>
+<tr><td>Search raw sessions</td><td>Hermes, Codex</td><td>Syl already has the logs. This needs only a search tool.</td></tr>
+<tr><td>Notice outside influence</td><td>OpenClaw, Codex</td><td>Ask before saving in a session that has read web or MCP content.</td></tr>
+</tbody></table></div>
+
+<h3>Leave</h3>
+<ul>
+  <li><strong>Vector search.</strong> On <a href="https://arxiv.org/abs/2603.13017">one developer’s 14,340 exchanges</a>, keyword search scored 0.745 and the best hybrid 0.759. Reconsider only if logged searches keep missing because the wording differs.</li>
+  <li><strong>Knowledge graphs.</strong> They add a database and several model calls per write, and I found no benefit shown on coding tasks.</li>
+  <li><strong>Extraction or “dreaming” in the background.</strong> It costs tokens, hides what was saved, and is where most rewriting damage comes from.</li>
+  <li><strong>Anthropic’s built-in <a href="https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool">memory tool</a>.</strong> It is only an interface, and storage would still be Syl’s job. It has no search, and it adds an instruction to view the memory directory before anything else, which wastes a step when the index is already in the prompt.</li>
+  <li><strong>A new memory format.</strong> I found no adopted standard. Markdown with a short header is what is portable in practice.</li>
+</ul>
+
+<h2 id="design">5. Recommended design</h2>
+<h3>An entry</h3>
+<p>One fact per file, in the same place as now. Files without a header keep working, and their first line serves as the description.</p>
+<pre><code>---
+description: Container tests need the Podman VM running; start it first
+type: project            # user | feedback | project | reference
+created: 2026-12-30
+updated: 2026-12-30
+source: session 0193a4, asked by user
+paths: [crates/syl-container/tests]
+pin: false
+---
+The failure looks like a timeout, not a connection error.</code></pre>
+<p>Syl fills in the dates and source itself, so the model can’t get them wrong.</p>
+
+<h3>Loading</h3>
+<ul>
+  <li><strong>Small store (up to about 2,000 tokens):</strong> load everything, as today.</li>
+  <li><strong>Larger store:</strong> load pinned entries in full, plus one line for each of the others. Syl builds this index from the files each time and never stores it, so sessions can’t fight over it.</li>
+  <li><strong>User memories</strong> in <code>~/.syl/memory/</code> load first, then the project’s.</li>
+  <li><strong>If something doesn’t fit,</strong> say so to both you and the model, with the names of what was left out.</li>
+  <li><strong>On resume,</strong> append a short note listing memories changed since the session began. The frozen prompt stays untouched.</li>
+</ul>
+<p>The section should open with something like: “Notes from earlier sessions. They may be out of date. The user’s messages, <code>AGENTS.md</code> and the current code take precedence. Check any file a note mentions before relying on it.”</p>
+<p class="small">The 2,000-token threshold is my judgement, near the caps Hermes and Codex chose. I found no study that measures where an index becomes necessary.</p>
+
+<h3>Writing</h3>
+<ul>
+  <li>Add <code>memory_edit</code> (replace one passage) and <code>memory_delete</code>. <code>memory_write</code> on an existing entry is refused unless the model has read the current version.</li>
+  <li>Write to a temporary file and rename it, under a lock. Keep the previous version in <code>.syl/memory/.history/</code>.</li>
+  <li>Show every change as a diff. <code>/memory</code> gains <code>edit</code>, <code>delete</code>, <code>undo</code> and <code>off</code>.</li>
+</ul>
+
+<h3>Safety</h3>
+<ul>
+  <li><strong>Memories from elsewhere need your approval.</strong> The first time Syl finds memories it has no record of in a project, it shows them and asks. Until then they aren’t loaded.</li>
+  <li><strong>Outside content triggers a question.</strong> After <code>fetch</code>, <code>dispatch_agent</code> or an MCP tool has run, saving a memory asks first. This has a hole: <code>run_bash</code> can also download things, and Syl can’t reliably tell. The visible diff and <code>undo</code> are the backstop.</li>
+  <li><strong>Memory grants nothing.</strong> A note saying “always push after committing” must never change a permission rule.</li>
+</ul>
+
+<h2 id="steps">6. Steps</h2>
+<div class="callout">
+  <p><strong>Status, 30 December 2026: built, except for the measurement itself.</strong> M1, M2 and M3 are done. For M4, the tools to measure are there, but nobody has run them on real tasks yet, so whether memory helps Syl is still an open question. The sections above describe Syl before this work; <a href="architecture.md">architecture.md</a> describes it now.</p>
+</div>
+<p>Each step is useful by itself, and you could stop after any of them.</p>
+
+<div class="phase key"><div class="phase-head"><span class="phase-num">M1</span><h3>Make it safe</h3><span class="size">small · built</span></div>
+<ul>
+  <li>Ask before loading memories Syl didn’t write.</li>
+  <li>Refuse memory writes in plan mode.</li>
+  <li>Atomic, locked writes that keep the old version, plus <code>memory_delete</code> and <code>/memory undo</code>.</li>
+  <li>A size limit with a visible warning.</li>
+  <li>The “code takes precedence” wording, and better guidance on what to save.</li>
+  <li>Correct <code>architecture.md</code> on <code>/undo</code>.</li>
+</ul>
+<p class="done"><b>Done when:</b> a cloned repository can’t put text in the prompt unasked, and any memory change can be undone. <strong>Both are tested.</strong> The last 200 changes are kept.</p></div>
+
+<div class="phase"><div class="phase-head"><span class="phase-num">M2</span><h3>Make it scale</h3><span class="size">medium · built</span></div>
+<ul>
+  <li>Headers, the generated index, pinned entries and <code>memory_edit</code>.</li>
+  <li>User-level memories.</li>
+  <li>The note on resume, and the question after outside content.</li>
+</ul>
+<p class="done"><b>Done when:</b> 200 memories load within the limit, and existing files still work unchanged. <strong>Both are tested.</strong></p></div>
+
+<div class="phase"><div class="phase-head"><span class="phase-num">M3</span><h3>Search past sessions</h3><span class="size">medium · built</span></div>
+<ul>
+  <li>A <code>session_search</code> tool and a matching slash command, using SQLite’s built-in text search. The index is a cache that can be rebuilt from the logs.</li>
+  <li>Index what you and Syl said. Leave out tool output, which is bulky and more likely to hold secrets or untrusted text.</li>
+  <li>Return short extracts with a pointer to the full exchange.</li>
+</ul>
+<p>Speed isn’t a concern: in a synthetic test, searching 100,000 documents took a median of 1.6 ms. SQLite and the rest of this work add 2.6 MB to Syl’s release binary (11.8 to 14.4 MB on an Apple silicon Mac).</p>
+<p class="done"><b>Done when:</b> “how did we fix this before?” finds the right session. <strong>Tested</strong> on small made-up sessions, not on a long real history.</p></div>
+
+<div class="phase"><div class="phase-head"><span class="phase-num">M4</span><h3>Measure, then decide</h3><span class="size">tools built · not yet run</span></div>
+<ul>
+  <li>Run a set of your own tasks with memory on and off, at least three times each. Include tasks Syl already handles, to catch harm.</li>
+  <li>Log which memories get opened and which searches find nothing.</li>
+  <li>Only if the store becomes messy, add a <code>/memory review</code> that proposes additions, deletions and merges from the original sessions, for you to approve.</li>
+</ul>
+<p class="done"><b>Done when:</b> there is a number for whether memory helps Syl. <strong>Not met yet:</strong> <code>syl memory-eval tasks.toml</code> produces it, but it needs your own tasks and costs API money. <code>/memory review</code> wasn’t built, since nothing shows the store getting messy.</p></div>
+
+<h2 id="bondsmith">7. What this means for Bondsmith</h2>
+<ul>
+  <li><strong>The “shared plain files” decision holds up.</strong> One fact per file, with an index nobody stores, also suits several agents working at once.</li>
+  <li><strong>Rules every agent must follow belong in <code>AGENTS.md</code>.</strong> Claude Code and Codex read it but won’t look in <code>.syl/memory/</code>. When a memory proves lasting, Bondsmith could offer to move it there.</li>
+  <li><strong>Agents in a task should propose memories, not write them.</strong> They can’t see <code>.syl/</code> anyway. A proposal through <code>bondsmith mcp</code> could be approved along with the task’s changes, so one misled agent can’t affect the others.</li>
+  <li><strong>Watch the path.</strong> Syl takes the memory folder from its working directory. In a task’s worktree that would be an empty folder, so the planned change S1 needs to pass the main project’s location as well.</li>
+</ul>
+<p>None of this needs to change the signed-off v1 spec now. Shared memory can come after B1.</p>
+
+<h2 id="decisions">8. Decisions for you</h2>
+<div class="table-wrap"><table>
+<thead><tr><th></th><th>Question</th><th>My suggestion</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>Do M1 now, or after Bondsmith B0?</td><td>Now. It is small, and the cloned-memory gap affects any repository you open.</td></tr>
+<tr><td>2</td><td>Should every memory write ask first?</td><td>No. Show a diff each time, and ask only after outside content. Constant prompts tend to get approved without reading, though I found no measurement either way.</td></tr>
+<tr><td>3</td><td>Should user-level memories be written by the model?</td><td>Only when you ask. A mistake there reaches every project.</td></tr>
+<tr><td>4</td><td>Should memories expire?</td><td>Not automatically. Show their age, and flag entries whose files have gone.</td></tr>
+</tbody></table></div>
+
+<h2 id="sources">9. Confidence, gaps and sources</h2>
+<ul>
+  <li><strong>Confident:</strong> the gaps in Syl (read from the code), the common design among coding agents, the small average effect on coding tasks, and the harm from repeated rewriting.</li>
+  <li><strong>Less sure:</strong> the exact thresholds, and how far results from puzzles, chat logs and small synthetic projects apply to daily work in Rust.</li>
+  <li><strong>Not found:</strong> any months-long study of a developer using agent memory, any adequately sized test on the newest models, or any direct test of plain Markdown memory against dedicated systems.</li>
+  <li><strong>Vendor claims:</strong> GitHub reports <a href="https://github.blog/ai-and-ml/github-copilot/building-an-agentic-memory-system-for-github-copilot/">90% of pull requests merged with memory, against 83% without</a>. It gives no sample size and doesn’t isolate what caused the difference.</li>
+</ul>
+<p>I checked the paper figures in section 3’s table, Copilot’s expiry and merge rates, the Claude Code changelog entries, the OpenClaw removal and the Letta test against the original pages. Other product details come from the research notes, some of them read through a summarising tool. Most of the papers are preprints that haven’t been peer reviewed.</p>
+<p class="small">Sources are linked where they are used. The full research notes, about 29,000 words with every citation, are in <code>target/research/research_notes/Agentic memory for Syl/</code>. That folder isn’t tracked by git, and <code>cargo clean</code> would delete it.</p>
+</main>
+</body>
+</html>
