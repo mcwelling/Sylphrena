@@ -1,6 +1,7 @@
 //! Syl's terminal client. It owns the screen and the keyboard; the agent loop
 //! runs in `syl-core` and is driven by `AgentCommand`s and observed through
 //! `AgentEvent`s.
+mod chatgpt_poc;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -37,6 +38,10 @@ use syl_rs::tui::{
 async fn main() -> anyhow::Result<()> {
     // 1. Parse CLI args (hand-rolled parser in config.rs)
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().is_some_and(|s| s == "chatgpt-poc") {
+        anyhow::ensure!(raw_args.len() == 1, "Usage: syl chatgpt-poc");
+        return chatgpt_poc::run().await;
+    }
     let arg_strs: Vec<&str> = raw_args.iter().map(|s| s.as_str()).collect();
     let cli = parse_cli_args(&arg_strs);
     if !cli.errors.is_empty() {
@@ -258,6 +263,7 @@ fn print_help() {
     println!(
         "syl — AI coding assistant\n\n\
          Usage: syl [options]\n\
+         \x20      syl chatgpt-poc                            ChatGPT plan + Podman smoke test\n\
          \x20      syl -p \"prompt\" [--output json] [--plan]   one turn, no UI (prompt from stdin if omitted)\n\
          \x20      syl acp                                    Agent Client Protocol agent on stdio (for Zed, Bondsmith)\n\n\
          Options:\n  \
